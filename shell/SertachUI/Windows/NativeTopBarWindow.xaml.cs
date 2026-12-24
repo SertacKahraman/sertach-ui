@@ -1,0 +1,487 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using SertachUI.Native;
+using SertachUI.Services;
+using Brushes = System.Windows.Media.Brushes;
+using Button = System.Windows.Controls.Button;
+using Color = System.Windows.Media.Color;
+using Colors = System.Windows.Media.Colors;
+using Point = System.Windows.Point;
+
+namespace SertachUI.Windows;
+
+/// <summary>
+/// Pure native WPF Top Status Bar replacing the TopBar WebView2 instance (zero Chromium overhead,
+/// instant startup, real DWM Acrylic/transparent surface, adaptive left/right contrast, 1s clock timer).
+/// </summary>
+public partial class NativeTopBarWindow : Window
+{
+    private const int EmergencyRestoreHotkeyId = 0x5201;
+
+    private readonly ShellController _controller;
+    private readonly AppBarManager _appBarManager;
+    private readonly Action _requestShutdown;
+    private readonly DispatcherTimer _clockTimer;
+    private readonly BitmapImage? _logoWhite;
+    private readonly BitmapImage? _logoBlack;
+
+    private IntPtr _hwnd;
+    private bool _disposed;
+    private bool _isLeftDarkBg = true;
+    private bool _isRightDarkBg = true;
+
+    internal NativeTopBarWindow(ShellController controller, Action requestShutdown)
+    {
+        InitializeComponent();
+        _controller = controller;
+        _requestShutdown = requestShutdown;
+
+        _logoWhite = LoadPackBitmap("pack://application:,,,/Assets/sertach-ui-logo-white.png");
+        _logoBlack = LoadPackBitmap("pack://application:,,,/Assets/sertach-ui-logo-black.png");
+
+        bool inverted = controller.PinnedStore.Settings.InvertedLayout;
+        AppBarDockEdge initialEdge = inverted ? AppBarDockEdge.Bottom : AppBarDockEdge.Top;
+        _appBarManager = new AppBarManager(initialEdge, AppBarManager.TopBarDipHeight);
+        _appBarManager.Positioned += () => _controller.EnsureDynamicIslandAboveStatusBar();
+
+        var mon = MonitorService.GetTargetMonitor();
+        Left = mon.DipLeft;
+        Width = mon.DipWidth;
+        Height = AppBarManager.TopBarDipHeight;
+        Top = initialEdge == AppBarDockEdge.Top
+            ? mon.DipTop
+            : Math.Max(mon.DipTop, mon.DipBottom - AppBarManager.TopBarDipHeight);
+
+        _clockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _clockTimer.Tick += (_, _) => UpdateClockText();
+
+        _controller.NativeTopBarStateChanged += OnControllerStateChanged;
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += (_, _) =>
+        {
+            _appBarManager.UpdatePosition();
+            _controller.SampleLuminanceNow();
+            RefreshUi();
+            _clockTimer.Start();
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && !_disposed)
+            {
+                UpdateClockText();
+                if (!_clockTimer.IsEnabled) _clockTimer.Start();
+            }
+            else
+            {
+                _clockTimer.Stop();
+            }
+        };
+        ContentRendered += (_, _) => _appBarManager.UpdatePosition();
+        Closing += (_, _) => Cleanup();
+    }
+
+    private static BitmapImage? LoadPackBitmap(string uri)
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri(uri, UriKind.Absolute);
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void ApplyInvertedLayout(bool inverted, bool reserveWorkArea)
+    {
+        _appBarManager.SetEdge(inverted ? AppBarDockEdge.Bottom : AppBarDockEdge.Top, reserveWorkArea);
+        RefreshUi();
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
+        ShellLogger.Info($"NativeTopBarWindow SourceInitialized hwnd=0x{_hwnd.ToInt64():X}");
+
+        if (HwndSource.FromHwnd(_hwnd)?.CompositionTarget != null)
+        {
+            HwndSource.FromHwnd(_hwnd)!.CompositionTarget!.BackgroundColor = Colors.Transparent;
+        }
+
+        long exStyle = Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+        Win32Native.SetWindowLongPtr(
+            _hwnd,
+            Win32Native.GWL_EXSTYLE,
+            new IntPtr(exStyle | Win32Native.WS_EX_TOOLWINDOW));
+
+        _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Top);
+
+        bool hk = Win32Native.RegisterHotKey(
+            _hwnd,
+            EmergencyRestoreHotkeyId,
+            Win32Native.MOD_CONTROL | Win32Native.MOD_ALT | Win32Native.MOD_SHIFT,
+            Win32Native.VK_R);
+        ShellLogger.Info($"Emergency hotkey registered={hk}");
+
+        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        _appBarManager.Register(this, reserveWorkArea: true);
+
+        _controller.RegisterBar(
+            AppBarDockEdge.Top,
+            _hwnd,
+            () =>
+            {
+                _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Top);
+                RefreshUi();
+            },
+            () => _appBarManager.UpdatePosition(force: true),
+            hide => _appBarManager.SetFullscreenAutoHide(hide, restoreVisible: true),
+            visible => _appBarManager.SetVisibility(visible),
+            res => _appBarManager.SetWorkAreaReservation(res),
+            ApplyInvertedLayout,
+            widthDip => _appBarManager.SetCustomWidth(widthDip),
+            () => _appBarManager.CurrentPhysicalBounds,
+            GetAnchorEdgeDip,
+            GetWindowLeftDip);
+    }
+
+    private void OnControllerStateChanged()
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(RefreshUi);
+    }
+
+    private void RefreshUi()
+    {
+        if (_disposed) return;
+
+        var settings = _controller.PinnedStore.Settings;
+        var sys = _controller.LastSystemStatus;
+        string theme = settings.Theme ?? "adaptive";
+        bool inverted = settings.InvertedLayout;
+        bool isAdaptive = theme.Equals("adaptive", StringComparison.OrdinalIgnoreCase);
+        bool isFloatingTransparent = isAdaptive || theme.Equals("scrim", StringComparison.OrdinalIgnoreCase);
+
+        _isLeftDarkBg = isAdaptive ? !_controller.TopLuminance.Current.LeftLightBackdrop : !theme.Equals("light", StringComparison.OrdinalIgnoreCase);
+        _isRightDarkBg = isAdaptive ? !_controller.TopLuminance.Current.RightLightBackdrop : !theme.Equals("light", StringComparison.OrdinalIgnoreCase);
+
+        // Surface styling
+        if (theme.Equals("light", StringComparison.OrdinalIgnoreCase))
+        {
+            RootSurface.Background = new LinearGradientBrush(
+                Color.FromArgb(92, 255, 255, 255),
+                Color.FromArgb(46, 235, 242, 252),
+                new Point(0, inverted ? 1 : 0),
+                new Point(0, inverted ? 0 : 1));
+            RootSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(22, 15, 23, 42));
+            RootSurface.BorderThickness = inverted ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
+        }
+        else if (theme.Equals("dark", StringComparison.OrdinalIgnoreCase))
+        {
+            RootSurface.Background = new LinearGradientBrush(
+                Color.FromArgb(56, 12, 18, 32),
+                Color.FromArgb(36, 8, 12, 24),
+                new Point(0, inverted ? 1 : 0),
+                new Point(0, inverted ? 0 : 1));
+            RootSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(36, 206, 228, 255));
+            RootSurface.BorderThickness = inverted ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
+        }
+        else if (theme.Equals("scrim", StringComparison.OrdinalIgnoreCase))
+        {
+            var g = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, inverted ? 1 : 0),
+                EndPoint = new Point(0, inverted ? 0 : 1),
+            };
+            g.GradientStops.Add(new GradientStop(Color.FromArgb(143, 4, 7, 15), 0.0));
+            g.GradientStops.Add(new GradientStop(Color.FromArgb(56, 6, 10, 20), 0.6));
+            g.GradientStops.Add(new GradientStop(Color.FromArgb(0, 6, 10, 20), 1.0));
+            RootSurface.Background = g;
+            RootSurface.BorderThickness = new Thickness(0);
+        }
+        else
+        {
+            RootSurface.Background = Brushes.Transparent;
+            RootSurface.BorderThickness = new Thickness(0);
+        }
+
+        // Foreground & hover brushes
+        var leftFg = new SolidColorBrush(_isLeftDarkBg ? Color.FromArgb(240, 255, 255, 255) : Color.FromArgb(236, 15, 23, 42));
+        var rightFg = new SolidColorBrush(_isRightDarkBg ? Color.FromArgb(240, 255, 255, 255) : Color.FromArgb(236, 15, 23, 42));
+        Resources["BarHoverBg"] = new SolidColorBrush(_isRightDarkBg ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(24, 15, 23, 42));
+        Resources["BarPressedBg"] = new SolidColorBrush(_isRightDarkBg ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42));
+
+        // Left logo
+        LogoBtn.Foreground = leftFg;
+        LogoImage.Source = _isLeftDarkBg ? _logoWhite : _logoBlack;
+        LeftZonePanel.Effect = isFloatingTransparent ? CreateContrastShadow(_isLeftDarkBg) : null;
+
+        // Right zone foreground & shadow
+        RightZonePanel.Effect = isFloatingTransparent ? CreateContrastShadow(_isRightDarkBg) : null;
+        TrayBtn.Foreground = rightFg;
+        TrayChevron.Foreground = rightFg;
+        TrayChevronRotate.Angle = inverted ? 180 : 0;
+        WidgetsBtn.Foreground = rightFg;
+        ScreenshotBtn.Foreground = rightFg;
+        VolumeBtn.Foreground = rightFg;
+        BatteryBtn.Foreground = rightFg;
+        NetworkBtn.Foreground = rightFg;
+        SearchBtn.Foreground = rightFg;
+        ControlCenterBtn.Foreground = rightFg;
+        ClockBtn.Foreground = rightFg;
+        CcBottomPill.Fill = new SolidColorBrush(_isRightDarkBg ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(52, 15, 23, 42));
+
+        // Volume icon
+        VolumeGlyph.Text = (sys.Muted || sys.Volume == 0) ? "\uE74F" : sys.Volume < 45 ? "\uE993" : "\uE995";
+
+        // Battery pill
+        if (sys.HasBattery)
+        {
+            BatteryBtn.Visibility = Visibility.Visible;
+            var borderClr = _isRightDarkBg ? Color.FromArgb(192, 255, 255, 255) : Color.FromArgb(180, 15, 23, 42);
+            BatteryShell.BorderBrush = new SolidColorBrush(borderClr);
+            BatteryCap.Background = new SolidColorBrush(borderClr);
+            double clampedPct = Math.Clamp(sys.BatteryPercent, 0, 100);
+            BatteryFill.Width = Math.Max(0, 15.7 * (clampedPct / 100.0));
+            BatteryFill.Background = sys.BatteryPercent <= 20
+                ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+                : sys.BatteryCharging
+                    ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
+                    : new SolidColorBrush(_isRightDarkBg ? Colors.White : Color.FromRgb(15, 23, 42));
+            BatteryBolt.Visibility = sys.BatteryCharging ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else
+        {
+            BatteryBtn.Visibility = Visibility.Collapsed;
+        }
+
+        // Network icon
+        string netType = sys.NetworkType ?? (sys.WifiConnected ? "wifi" : "none");
+        if (netType == "ethernet")
+        {
+            WifiSvgCanvas.Visibility = Visibility.Collapsed;
+            NetworkFallbackGlyph.Visibility = Visibility.Visible;
+            NetworkFallbackGlyph.Opacity = 1.0;
+            NetworkFallbackGlyph.Text = "\uE839";
+        }
+        else if (netType == "wifi" && sys.WifiConnected)
+        {
+            NetworkFallbackGlyph.Visibility = Visibility.Collapsed;
+            WifiSvgCanvas.Visibility = Visibility.Visible;
+            int strength = sys.WifiStrength;
+            WifiArcOuter.Opacity = strength >= 3 ? 1.0 : 0.24;
+            WifiArcMid.Opacity = strength >= 2 ? 1.0 : 0.24;
+            WifiArcInner.Opacity = strength >= 1 ? 1.0 : 0.24;
+        }
+        else
+        {
+            WifiSvgCanvas.Visibility = Visibility.Collapsed;
+            NetworkFallbackGlyph.Visibility = Visibility.Visible;
+            NetworkFallbackGlyph.Opacity = 0.78;
+            NetworkFallbackGlyph.Text = "\uEB5E";
+        }
+
+        UpdateClockText();
+    }
+
+    private static DropShadowEffect CreateContrastShadow(bool darkBackdrop) => new()
+    {
+        Color = darkBackdrop ? Colors.Black : Colors.White,
+        Opacity = darkBackdrop ? 0.70 : 0.75,
+        BlurRadius = 3.5,
+        ShadowDepth = 1,
+        Direction = 270,
+    };
+
+    private void UpdateClockText()
+    {
+        var now = DateTime.Now;
+        ClockText.Text = now.ToString("ddd d MMM HH:mm", Loc.Culture).Replace(".", string.Empty);
+    }
+
+    private double GetElementScreenCenterX(FrameworkElement el)
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        Point p = el.TranslatePoint(new Point(el.ActualWidth / 2.0, 0), this);
+        return GetWindowLeftDip() + p.X;
+    }
+
+    // ─── Event Handlers ──────────────────────────────────────────────────────
+    private void LogoBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _controller.HideBarTooltip();
+        _controller.OpenSettingsWindow(0);
+    }
+
+    private void TrayBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.SystemTray, GetElementScreenCenterX(TrayBtn), fromStatusBar: true);
+
+    private void WidgetsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _controller.HideBarTooltip();
+        _controller.OpenWidgetGallery();
+    }
+
+    private void ScreenshotBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.TriggerScreenshotFromBar();
+
+    private void VolumeBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Volume, GetElementScreenCenterX(VolumeBtn), fromStatusBar: true);
+
+    private void VolumeBtn_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _controller.ToggleMuteFromBar();
+    }
+
+    private void VolumeBtn_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        int delta = e.Delta > 0 ? 4 : -4;
+        int nextVol = Math.Clamp(_controller.LastSystemStatus.Volume + delta, 0, 100);
+        _controller.AdjustVolumeFromBar(nextVol);
+        _controller.ShowBarVolumeHud(nextVol, nextVol == 0, GetElementScreenCenterX(VolumeBtn), fromStatusBar: true);
+    }
+
+    private void BatteryBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Battery, GetElementScreenCenterX(BatteryBtn), fromStatusBar: true);
+
+    private void NetworkBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Wifi, GetElementScreenCenterX(NetworkBtn), fromStatusBar: true);
+
+    private void SearchBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Search, GetElementScreenCenterX(SearchBtn), fromStatusBar: true);
+
+    private void ControlCenterBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.ControlCenter, GetElementScreenCenterX(ControlCenterBtn), fromStatusBar: true);
+
+    private void ClockBtn_Click(object sender, RoutedEventArgs e) =>
+        _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Calendar, GetElementScreenCenterX(ClockBtn), fromStatusBar: true);
+
+    private void LogoBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(Loc.T("topbar.sertachUISettingsTooltip"), GetElementScreenCenterX(LogoBtn), fromStatusBar: true);
+
+    private void WidgetsBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(Loc.T("widgetLib.modalTitle"), GetElementScreenCenterX(WidgetsBtn), fromStatusBar: true);
+
+    private void ScreenshotBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(Loc.T("topbar.screenshotTooltip"), GetElementScreenCenterX(ScreenshotBtn), fromStatusBar: true);
+
+    private void VolumeBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        var sys = _controller.LastSystemStatus;
+        _controller.ShowBarTooltip(Loc.T("topbar.volumeTooltip", sys.Muted ? 0 : sys.Volume), GetElementScreenCenterX(VolumeBtn), fromStatusBar: true);
+    }
+
+    private void BatteryBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        var sys = _controller.LastSystemStatus;
+        _controller.ShowBarTooltip(Loc.T("topbar.batteryTooltip", sys.BatteryPercent, sys.BatteryRemainingText), GetElementScreenCenterX(BatteryBtn), fromStatusBar: true);
+    }
+
+    private void NetworkBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        var sys = _controller.LastSystemStatus;
+        string netType = sys.NetworkType ?? (sys.WifiConnected ? "wifi" : "none");
+        string tip = netType == "ethernet"
+            ? Loc.T("system.ethernetWired")
+            : netType == "wifi" && sys.WifiConnected
+                ? (sys.WifiSignalPercent > 0
+                    ? Loc.T("topbar.wifiTooltipSignal", sys.WifiSsid, sys.WifiSignalPercent)
+                    : Loc.T("topbar.wifiTooltip", sys.WifiSsid))
+                : Loc.T("system.noInternetConnection");
+        _controller.ShowBarTooltip(tip, GetElementScreenCenterX(NetworkBtn), fromStatusBar: true);
+    }
+
+    private void SearchBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(Loc.T("topbar.searchTooltip"), GetElementScreenCenterX(SearchBtn), fromStatusBar: true);
+
+    private void ControlCenterBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(Loc.T("topbar.controlCenterTooltip"), GetElementScreenCenterX(ControlCenterBtn), fromStatusBar: true);
+
+    private void ClockBtn_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.ShowBarTooltip(DateTime.Now.ToString("D", Loc.Culture), GetElementScreenCenterX(ClockBtn), fromStatusBar: true);
+
+    private void BarItem_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e) =>
+        _controller.HideBarTooltip();
+
+    // ─── Window Geometry & WndProc ───────────────────────────────────────────
+    private double GetWindowLeftDip()
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        var rc = _appBarManager.CurrentPhysicalBounds;
+        return rc.Right > rc.Left ? rc.Left / mon.DpiScaleX : Left;
+    }
+
+    private double GetAnchorEdgeDip()
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        var rc = _appBarManager.CurrentPhysicalBounds;
+        bool atTop = _appBarManager.CurrentEdge == AppBarDockEdge.Top;
+        if (atTop)
+        {
+            return rc.Bottom > rc.Top ? rc.Bottom / mon.DpiScaleY : (mon.DipTop + AppBarManager.TopBarDipHeight);
+        }
+        return rc.Bottom > rc.Top ? rc.Top / mon.DpiScaleY : (mon.DipBottom - AppBarManager.TopBarDipHeight);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == (int)Win32Native.WM_ACTIVATE && (wParam.ToInt64() & 0xFFFF) != 0)
+        {
+            _controller.EnsureDynamicIslandAboveStatusBar();
+        }
+
+        if (msg == Win32Native.WM_HOTKEY && wParam.ToInt32() == EmergencyRestoreHotkeyId)
+        {
+            handled = true;
+            _requestShutdown();
+            return IntPtr.Zero;
+        }
+
+        if (msg == (int)Win32Native.WM_DPICHANGED)
+        {
+            MonitorService.Current?.NotifyDpiChanged();
+        }
+
+        if (msg == (int)_appBarManager.CallbackMessage)
+        {
+            int abn = wParam.ToInt32();
+            if (abn == 1) _appBarManager.UpdatePosition();
+            else if (abn == 2) _controller.CheckFullscreenStateNow();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public void Cleanup()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _clockTimer.Stop();
+        _controller.NativeTopBarStateChanged -= OnControllerStateChanged;
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            Win32Native.UnregisterHotKey(_hwnd, EmergencyRestoreHotkeyId);
+        }
+
+        _appBarManager.Dispose();
+    }
+}

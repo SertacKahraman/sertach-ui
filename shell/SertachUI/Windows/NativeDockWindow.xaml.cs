@@ -1,0 +1,989 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using SertachUI.Models;
+using SertachUI.Native;
+using SertachUI.Services;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Panel = System.Windows.Controls.Panel;
+using Color = System.Windows.Media.Color;
+using Colors = System.Windows.Media.Colors;
+using Cursors = System.Windows.Input.Cursors;
+using FontFamily = System.Windows.Media.FontFamily;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Image = System.Windows.Controls.Image;
+using Orientation = System.Windows.Controls.Orientation;
+using Point = System.Windows.Point;
+using Rectangle = System.Windows.Shapes.Rectangle;
+using VerticalAlignment = System.Windows.VerticalAlignment;
+
+namespace SertachUI.Windows;
+
+/// <summary>
+/// Pure native WPF Floating Pill Dock replacing the Dock WebView2 instance (zero Chromium overhead,
+/// instant startup, zero idle polling timers, pixel-faithful centered icons, magnification, native
+/// drag-to-reorder for pinned apps, and polished circular/pill running-window indicators).
+/// </summary>
+public partial class NativeDockWindow : Window
+{
+    private const double SlotStepDip = 49.0; // 40px icon + 9px gap
+    private const double DragThresholdDip = 6.0;
+    private const int MaxIconCacheEntries = 96;
+
+    private static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+    private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
+    private static readonly CubicEase EaseOut = new() { EasingMode = EasingMode.EaseOut };
+
+    private sealed class DockSlot
+    {
+        public int VisualIndex { get; init; }
+        public bool IsPinned { get; init; }
+        public int PinnedIndex { get; init; } = -1;
+        public string? AppId { get; init; }
+        public FrameworkElement Root { get; init; } = null!;
+        public TranslateTransform SlotShiftTransform { get; init; } = null!;
+        public ScaleTransform IconScaleTransform { get; init; } = null!;
+        public TranslateTransform IconLiftTransform { get; init; } = null!;
+    }
+
+    private readonly ShellController _controller;
+    private readonly AppBarManager _appBarManager;
+    private readonly Dictionary<string, BitmapImage> _iconCache = new(StringComparer.Ordinal);
+    private readonly Queue<string> _iconCacheOrder = new();
+    private readonly List<DockSlot> _slots = new();
+
+    private IntPtr _hwnd;
+    private bool _disposed;
+    private bool _dockHidden;
+    private int _hoveredVisualIndex = -1;
+    private string _lastBuildSignature = string.Empty;
+
+    // Native drag-to-reorder state
+    private DockSlot? _dragCandidate;
+    private bool _dragActive;
+    private Point _dragStartInWindow;
+    private int _dragTargetPinnedIndex;
+    private bool _suppressNextClick;
+    private List<string> _pinnedIdsSnapshot = new();
+    private Border? _insertAfterIndicator;
+
+    internal NativeDockWindow(ShellController controller)
+    {
+        InitializeComponent();
+        _controller = controller;
+
+        bool inverted = controller.PinnedStore.Settings.InvertedLayout;
+        AppBarDockEdge initialEdge = inverted ? AppBarDockEdge.Top : AppBarDockEdge.Bottom;
+        _appBarManager = new AppBarManager(initialEdge, AppBarManager.BottomBarDipHeight);
+
+        var mon = MonitorService.GetTargetMonitor();
+        Left = mon.DipLeft;
+        Width = mon.DipWidth;
+        Height = AppBarManager.BottomBarDipHeight;
+        Top = initialEdge == AppBarDockEdge.Top
+            ? mon.DipTop
+            : Math.Max(mon.DipTop, mon.DipBottom - AppBarManager.BottomBarDipHeight);
+
+        _controller.NativeDockStateChanged += OnControllerStateChanged;
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += (_, _) =>
+        {
+            _appBarManager.UpdatePosition();
+            RefreshDock(force: true);
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && (_dragCandidate != null || _dragActive))
+            {
+                e.Handled = true;
+                CancelDrag();
+            }
+        };
+        ContentRendered += (_, _) => _appBarManager.UpdatePosition();
+        Closing += (_, _) => Cleanup();
+    }
+
+    public void ApplyInvertedLayout(bool inverted, bool reserveWorkArea)
+    {
+        _appBarManager.SetEdge(inverted ? AppBarDockEdge.Top : AppBarDockEdge.Bottom, reserveWorkArea);
+        RefreshDock(force: true);
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
+        ShellLogger.Info($"NativeDockWindow SourceInitialized hwnd=0x{_hwnd.ToInt64():X}");
+
+        if (HwndSource.FromHwnd(_hwnd)?.CompositionTarget != null)
+        {
+            HwndSource.FromHwnd(_hwnd)!.CompositionTarget!.BackgroundColor = Colors.Transparent;
+        }
+
+        long exStyle = Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+        Win32Native.SetWindowLongPtr(
+            _hwnd,
+            Win32Native.GWL_EXSTYLE,
+            new IntPtr(exStyle | Win32Native.WS_EX_TOOLWINDOW));
+
+        _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Bottom);
+        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+
+        bool reserve = string.Equals(_controller.PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
+        _appBarManager.Register(this, reserveWorkArea: reserve);
+
+        _controller.RegisterBar(
+            AppBarDockEdge.Bottom,
+            _hwnd,
+            () =>
+            {
+                _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Bottom);
+                RefreshDock(force: true);
+            },
+            () => _appBarManager.UpdatePosition(force: true),
+            hide => _appBarManager.SetFullscreenAutoHide(hide, restoreVisible: !_controller.IsDockHidden),
+            visible => _appBarManager.SetVisibility(visible),
+            res => _appBarManager.SetWorkAreaReservation(res),
+            ApplyInvertedLayout,
+            widthDip => _appBarManager.SetCustomWidth(widthDip),
+            () => _appBarManager.CurrentPhysicalBounds,
+            GetAnchorEdgeDip,
+            GetWindowLeftDip);
+    }
+
+    private void OnControllerStateChanged()
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() => RefreshDock(force: false));
+    }
+
+    private void RefreshDock(bool force)
+    {
+        if (_disposed) return;
+
+        var settings = _controller.PinnedStore.Settings;
+        bool inverted = settings.InvertedLayout;
+        string theme = settings.Theme ?? "adaptive";
+        string iconStyle = settings.IconStyle ?? "original";
+        bool magnification = settings.DockMagnification;
+        bool isDark = theme.Equals("adaptive", StringComparison.OrdinalIgnoreCase)
+            ? !_controller.BottomLuminance.Current.CenterLightBackdrop
+            : !theme.Equals("light", StringComparison.OrdinalIgnoreCase);
+
+        // Animate IntelliHide state cleanly
+        bool nextHidden = _controller.IsDockHidden;
+        if (nextHidden != _dockHidden || force)
+        {
+            _dockHidden = nextHidden;
+            double targetY = nextHidden ? (inverted ? -70 : 70) : 0;
+            double targetOpacity = nextHidden ? 0 : 1;
+            var slide = new DoubleAnimation(targetY, TimeSpan.FromMilliseconds(180)) { EasingFunction = EaseOut };
+            var fade = new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
+            DockSlideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+            DockPill.BeginAnimation(OpacityProperty, fade);
+        }
+
+        // Update pill edge alignment & surface style
+        DockPill.VerticalAlignment = inverted ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        DockPill.Margin = inverted ? new Thickness(0, 5, 0, 0) : new Thickness(0, 0, 0, 5);
+        ApplyPillSurface(theme);
+
+        // Do not tear down the visual tree mid-drag
+        if (_dragActive) return;
+
+        var apps = _controller.WindowTracker.CurrentApps;
+        string sig = BuildSignature(apps, theme, iconStyle, inverted, isDark, magnification);
+        if (!force && string.Equals(sig, _lastBuildSignature, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastBuildSignature = sig;
+
+        RebuildSlots(apps, iconStyle, inverted, isDark, magnification);
+    }
+
+    private void ApplyPillSurface(string theme)
+    {
+        switch (theme.ToLowerInvariant())
+        {
+            case "scrim":
+                DockPill.Background = new LinearGradientBrush(
+                    Color.FromArgb(118, 16, 20, 30),
+                    Color.FromArgb(164, 10, 13, 22),
+                    new Point(0, 0),
+                    new Point(0, 1));
+                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255));
+                DockPill.BorderThickness = new Thickness(1);
+                break;
+
+            case "dark":
+                DockPill.Background = new LinearGradientBrush(
+                    Color.FromArgb(220, 36, 38, 46),
+                    Color.FromArgb(232, 20, 22, 28),
+                    new Point(0, 0),
+                    new Point(0, 1));
+                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255));
+                DockPill.BorderThickness = new Thickness(1);
+                break;
+
+            case "light":
+                DockPill.Background = new LinearGradientBrush(
+                    Color.FromArgb(224, 252, 253, 255),
+                    Color.FromArgb(214, 235, 239, 248),
+                    new Point(0, 0),
+                    new Point(0, 1));
+                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(28, 15, 23, 42));
+                DockPill.BorderThickness = new Thickness(1);
+                break;
+
+            default: // adaptive
+                DockPill.Background = Brushes.Transparent;
+                DockPill.BorderBrush = Brushes.Transparent;
+                DockPill.BorderThickness = new Thickness(1);
+                break;
+        }
+    }
+
+    private static string BuildSignature(
+        IReadOnlyList<DockAppDto> apps,
+        string theme,
+        string iconStyle,
+        bool inverted,
+        bool isDark,
+        bool magnification)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append(theme).Append('|').Append(iconStyle).Append('|')
+          .Append(inverted).Append('|').Append(isDark).Append('|')
+          .Append(magnification).Append('|').Append(Loc.CurrentCode).Append('|');
+        foreach (var a in apps)
+        {
+            sb.Append(a.Id).Append(':')
+              .Append(a.Pinned ? 'P' : 'U')
+              .Append(a.Running ? 'R' : 'S')
+              .Append(a.Focused ? 'F' : '-')
+              .Append(a.Minimized ? 'M' : '-')
+              .Append(a.WindowCount).Append(':')
+              .Append(a.BadgeCount ?? 0).Append(':')
+              .Append(a.IconDataUrl?.Length ?? 0).Append(':')
+              .Append(a.WindowTitle ?? string.Empty).Append(';');
+        }
+        return sb.ToString();
+    }
+
+    private void RebuildSlots(
+        IReadOnlyList<DockAppDto> apps,
+        string iconStyle,
+        bool inverted,
+        bool isDark,
+        bool magnification)
+    {
+        DockItemsPanel.Children.Clear();
+        _slots.Clear();
+        _insertAfterIndicator = null;
+        _hoveredVisualIndex = -1;
+
+        var pinnedApps = apps.Where(a => a.Pinned).ToList();
+        var runningOnlyApps = apps.Where(a => !a.Pinned && a.Running).ToList();
+        _pinnedIdsSnapshot = pinnedApps.Select(a => a.Id).ToList();
+
+        int vIdx = 0;
+
+        // 1. Windows 11 Start button
+        AddDockSlot(
+            visualIndex: vIdx++,
+            app: null,
+            label: Loc.T("dock.start"),
+            iconVisual: BuildWindowsStartIcon(),
+            iconStyle: iconStyle,
+            isPinned: false,
+            pinnedIndex: -1,
+            inverted: inverted,
+            isDark: isDark,
+            magnification: magnification,
+            marginRight: 9,
+            onClick: () => _controller.TriggerStartMenuFromBar());
+
+        // 2. Windows Search button
+        AddDockSlot(
+            visualIndex: vIdx++,
+            app: null,
+            label: Loc.T("dock.windowsSearch"),
+            iconVisual: BuildWindowsSearchIcon(isDark),
+            iconStyle: iconStyle,
+            isPinned: false,
+            pinnedIndex: -1,
+            inverted: inverted,
+            isDark: isDark,
+            magnification: magnification,
+            marginRight: pinnedApps.Count > 0 || runningOnlyApps.Count > 0 ? 9 : 0,
+            onClick: () => _controller.TriggerWindowsSearchFromBar());
+
+        // 3. Pinned apps (reorderable via native drag)
+        for (int i = 0; i < pinnedApps.Count; i++)
+        {
+            var app = pinnedApps[i];
+            bool isLastPinned = i == pinnedApps.Count - 1;
+            double gapRight = !isLastPinned ? 9 : (runningOnlyApps.Count > 0 ? 0 : 0);
+            string appId = app.Id;
+            AddDockSlot(
+                visualIndex: vIdx++,
+                app: app,
+                label: string.IsNullOrWhiteSpace(app.WindowTitle) || !app.Running ? app.Name : app.WindowTitle!,
+                iconVisual: BuildAppIconVisual(app, iconStyle),
+                iconStyle: iconStyle,
+                isPinned: true,
+                pinnedIndex: i,
+                inverted: inverted,
+                isDark: isDark,
+                magnification: magnification,
+                marginRight: gapRight,
+                onClick: () => _controller.WindowTracker.ActivateApp(appId));
+        }
+
+        // Hairline separator before unpinned running apps
+        if (runningOnlyApps.Count > 0)
+        {
+            DockItemsPanel.Children.Add(new Border
+            {
+                Width = 1,
+                Height = 24,
+                CornerRadius = new CornerRadius(0.5),
+                Margin = new Thickness(12, 0, 12, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(isDark ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(46, 15, 23, 42)),
+            });
+        }
+
+        // 4. Unpinned running apps
+        for (int i = 0; i < runningOnlyApps.Count; i++)
+        {
+            var app = runningOnlyApps[i];
+            string appId = app.Id;
+            AddDockSlot(
+                visualIndex: vIdx++,
+                app: app,
+                label: string.IsNullOrWhiteSpace(app.WindowTitle) ? app.Name : app.WindowTitle!,
+                iconVisual: BuildAppIconVisual(app, iconStyle),
+                iconStyle: iconStyle,
+                isPinned: false,
+                pinnedIndex: -1,
+                inverted: inverted,
+                isDark: isDark,
+                magnification: magnification,
+                marginRight: i < runningOnlyApps.Count - 1 ? 9 : 0,
+                onClick: () => _controller.WindowTracker.ActivateApp(appId));
+        }
+    }
+
+    private void AddDockSlot(
+        int visualIndex,
+        DockAppDto? app,
+        string label,
+        UIElement iconVisual,
+        string iconStyle,
+        bool isPinned,
+        int pinnedIndex,
+        bool inverted,
+        bool isDark,
+        bool magnification,
+        double marginRight,
+        Action onClick)
+    {
+        var slotShift = new TranslateTransform(0, 0);
+        var iconScale = new ScaleTransform(1, 1);
+        var iconLift = new TranslateTransform(0, 0);
+        var iconTransforms = new TransformGroup();
+        iconTransforms.Children.Add(iconScale);
+        iconTransforms.Children.Add(iconLift);
+
+        var iconContainer = new Grid
+        {
+            Width = 40,
+            Height = 40,
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = iconTransforms,
+        };
+        iconContainer.Children.Add(iconVisual);
+
+        // Notification badge
+        if (app?.BadgeCount is int badgeCount && badgeCount > 0)
+        {
+            iconContainer.Children.Add(new Border
+            {
+                MinWidth = 16,
+                Height = 16,
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(4, 0, 4, 0),
+                Background = new SolidColorBrush(Color.FromRgb(244, 63, 94)),
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(64, 0, 0, 0)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, -2, -2, 0),
+                IsHitTestVisible = false,
+                Child = new TextBlock
+                {
+                    Text = badgeCount.ToString(),
+                    FontFamily = UiFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            });
+        }
+
+        // Wrapper holds dead-centered 40x40 icon + absolute running-window indicator dots in the 7px pill margin
+        var wrapper = new Grid
+        {
+            Width = 40,
+            Height = 40,
+            Margin = new Thickness(0, 0, marginRight, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            RenderTransform = slotShift,
+        };
+        wrapper.Children.Add(iconContainer);
+
+        if (app is { Running: true })
+        {
+            wrapper.Children.Add(BuildRunningIndicators(app, inverted, isDark));
+        }
+
+        var slot = new DockSlot
+        {
+            VisualIndex = visualIndex,
+            IsPinned = isPinned,
+            PinnedIndex = pinnedIndex,
+            AppId = app?.Id,
+            Root = wrapper,
+            SlotShiftTransform = slotShift,
+            IconScaleTransform = iconScale,
+            IconLiftTransform = iconLift,
+        };
+        _slots.Add(slot);
+
+        iconContainer.MouseEnter += (_, _) =>
+        {
+            if (_dragActive) return;
+            _hoveredVisualIndex = visualIndex;
+            UpdateMagnification(magnification, inverted);
+            _controller.ShowBarTooltip(label, GetSlotScreenCenterX(wrapper), fromStatusBar: false, appId: app?.Id);
+        };
+
+        iconContainer.MouseLeave += (_, _) =>
+        {
+            if (_dragActive) return;
+            if (_hoveredVisualIndex == visualIndex)
+            {
+                _hoveredVisualIndex = -1;
+                UpdateMagnification(magnification, inverted);
+            }
+            _controller.HideBarTooltip();
+        };
+
+        iconContainer.MouseLeftButtonDown += (_, e) =>
+        {
+            if (isPinned && app != null)
+            {
+                _dragCandidate = slot;
+                _dragStartInWindow = e.GetPosition(this);
+                _dragTargetPinnedIndex = pinnedIndex;
+                iconContainer.CaptureMouse();
+            }
+        };
+
+        iconContainer.MouseMove += (_, e) =>
+        {
+            if (_dragCandidate != slot || e.LeftButton != MouseButtonState.Pressed) return;
+            Point cur = e.GetPosition(this);
+            double dx = cur.X - _dragStartInWindow.X;
+
+            if (!_dragActive)
+            {
+                if (Math.Abs(dx) < DragThresholdDip) return;
+                _dragActive = true;
+                _controller.SetDockDragging(true);
+                _hoveredVisualIndex = -1;
+                _controller.HideBarTooltip();
+                Panel.SetZIndex(wrapper, 50);
+                UpdateMagnification(false, inverted);
+                AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleXProperty, 1.10, 110);
+                AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleYProperty, 1.10, 110);
+                AnimateTransform(slot.IconLiftTransform, TranslateTransform.YProperty, inverted ? 1.5 : -1.5, 110);
+            }
+
+            UpdateActiveDrag(slot, dx);
+        };
+
+        iconContainer.MouseLeftButtonUp += (_, _) =>
+        {
+            bool wasDragging = _dragActive;
+            if (iconContainer.IsMouseCaptured) iconContainer.ReleaseMouseCapture();
+
+            if (wasDragging && _dragCandidate == slot)
+            {
+                FinishDragCommit();
+                return;
+            }
+
+            _dragCandidate = null;
+            if (_suppressNextClick)
+            {
+                _suppressNextClick = false;
+                return;
+            }
+            onClick();
+        };
+
+        iconContainer.LostMouseCapture += (_, _) =>
+        {
+            if (_dragActive && _dragCandidate == slot)
+            {
+                CancelDrag();
+            }
+            else if (_dragCandidate == slot)
+            {
+                _dragCandidate = null;
+            }
+        };
+
+        if (app != null)
+        {
+            string appId = app.Id;
+            iconContainer.MouseRightButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (_dragActive) return;
+                _controller.OpenDockAppMenu(appId, GetSlotScreenCenterX(wrapper));
+            };
+        }
+
+        DockItemsPanel.Children.Add(wrapper);
+    }
+
+    private void UpdateMagnification(bool enabled, bool inverted)
+    {
+        double liftDir = inverted ? 1 : -1;
+        foreach (var s in _slots)
+        {
+            double targetScale = 1.0;
+            double targetLift = 0.0;
+            if (enabled && _hoveredVisualIndex >= 0)
+            {
+                int dist = Math.Abs(s.VisualIndex - _hoveredVisualIndex);
+                if (dist == 0)
+                {
+                    targetScale = 1.09;
+                    targetLift = 1.2 * liftDir;
+                }
+                else if (dist == 1)
+                {
+                    targetScale = 1.03;
+                    targetLift = 0.5 * liftDir;
+                }
+            }
+
+            AnimateTransform(s.IconScaleTransform, ScaleTransform.ScaleXProperty, targetScale, 130);
+            AnimateTransform(s.IconScaleTransform, ScaleTransform.ScaleYProperty, targetScale, 130);
+            AnimateTransform(s.IconLiftTransform, TranslateTransform.YProperty, targetLift, 130);
+        }
+    }
+
+    private void UpdateActiveDrag(DockSlot dragged, double rawDeltaX)
+    {
+        int count = _pinnedIdsSnapshot.Count;
+        if (count <= 1) return;
+
+        double minDx = -dragged.PinnedIndex * SlotStepDip - 8;
+        double maxDx = (count - 1 - dragged.PinnedIndex) * SlotStepDip + 8;
+        double clampedDx = Math.Clamp(rawDeltaX, minDx, maxDx);
+
+        dragged.SlotShiftTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        dragged.SlotShiftTransform.X = clampedDx;
+
+        int nextTarget = Math.Clamp(
+            dragged.PinnedIndex + (int)Math.Round(clampedDx / SlotStepDip),
+            0,
+            count - 1);
+        _dragTargetPinnedIndex = nextTarget;
+
+        foreach (var s in _slots)
+        {
+            if (!s.IsPinned || s == dragged) continue;
+            double shift = 0;
+            if (dragged.PinnedIndex < nextTarget && s.PinnedIndex > dragged.PinnedIndex && s.PinnedIndex <= nextTarget)
+            {
+                shift = -SlotStepDip;
+            }
+            else if (dragged.PinnedIndex > nextTarget && s.PinnedIndex >= nextTarget && s.PinnedIndex < dragged.PinnedIndex)
+            {
+                shift = SlotStepDip;
+            }
+            AnimateTransform(s.SlotShiftTransform, TranslateTransform.XProperty, shift, 120);
+        }
+    }
+
+    private void FinishDragCommit()
+    {
+        var dragged = _dragCandidate;
+        int fromIdx = dragged?.PinnedIndex ?? -1;
+        int toIdx = _dragTargetPinnedIndex;
+
+        ResetDragVisuals();
+        _suppressNextClick = true;
+
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx && fromIdx < _pinnedIdsSnapshot.Count)
+        {
+            var ordered = new List<string>(_pinnedIdsSnapshot);
+            string moved = ordered[fromIdx];
+            ordered.RemoveAt(fromIdx);
+            ordered.Insert(toIdx, moved);
+            _controller.WindowTracker.ReorderPinnedApps(ordered);
+        }
+    }
+
+    private void CancelDrag()
+    {
+        ResetDragVisuals();
+        RefreshDock(force: true);
+    }
+
+    private void ResetDragVisuals()
+    {
+        _dragActive = false;
+        _controller.SetDockDragging(false);
+        _dragCandidate = null;
+        if (_insertAfterIndicator != null) _insertAfterIndicator.Visibility = Visibility.Collapsed;
+
+        foreach (var s in _slots)
+        {
+            Panel.SetZIndex(s.Root, 0);
+            s.SlotShiftTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            s.SlotShiftTransform.X = 0;
+            s.IconScaleTransform.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            s.IconScaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            s.IconLiftTransform.BeginAnimation(TranslateTransform.YProperty, null);
+            s.IconScaleTransform.ScaleX = 1;
+            s.IconScaleTransform.ScaleY = 1;
+            s.IconLiftTransform.Y = 0;
+        }
+    }
+
+    private static void AnimateTransform(Animatable target, DependencyProperty prop, double toValue, int durationMs)
+    {
+        var anim = new DoubleAnimation(toValue, TimeSpan.FromMilliseconds(durationMs)) { EasingFunction = EaseOut };
+        target.BeginAnimation(prop, anim);
+    }
+
+    private static UIElement BuildRunningIndicators(DockAppDto app, bool inverted, bool isDark)
+    {
+        int count = Math.Clamp(app.WindowCount > 0 ? app.WindowCount : 1, 1, 4);
+        bool singleFocused = app.Focused && count == 1;
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = inverted ? VerticalAlignment.Top : VerticalAlignment.Bottom,
+            Margin = inverted ? new Thickness(0, -5.5, 0, 0) : new Thickness(0, 0, 0, -5.5),
+            IsHitTestVisible = false,
+        };
+
+        Color dotColor = isDark
+            ? Colors.White
+            : (app.Focused ? Color.FromRgb(0, 103, 192) : Color.FromArgb(204, 51, 65, 85));
+
+        double opacity = app.Focused ? 1.0 : app.Minimized ? 0.45 : 0.80;
+
+        for (int i = 0; i < count; i++)
+        {
+            double w = singleFocused ? 14 : (app.Focused ? 4.5 : 4);
+            double h = singleFocused ? 4 : (app.Focused ? 4.5 : 4);
+            var dot = new Border
+            {
+                Width = w,
+                Height = h,
+                CornerRadius = new CornerRadius(h / 2.0),
+                Background = new SolidColorBrush(dotColor),
+                Opacity = opacity,
+                Margin = new Thickness(i == 0 ? 0 : 3.5, 0, 0, 0),
+            };
+            row.Children.Add(dot);
+        }
+        return row;
+    }
+
+    private static UIElement BuildWindowsStartIcon()
+    {
+        var grid = new Grid { Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.RowDefinitions.Add(new RowDefinition());
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2.2) });
+        grid.RowDefinitions.Add(new RowDefinition());
+
+        Border Pane(Color top, Color bottom, int r, int c)
+        {
+            var b = new Border
+            {
+                CornerRadius = new CornerRadius(1.2),
+                Background = new LinearGradientBrush(top, bottom, new Point(0, 0), new Point(0, 1)),
+            };
+            Grid.SetRow(b, r);
+            Grid.SetColumn(b, c);
+            return b;
+        }
+
+        grid.Children.Add(Pane(Color.FromRgb(0x77, 0xD9, 0xFE), Color.FromRgb(0x61, 0xCC, 0xFD), 0, 0));
+        grid.Children.Add(Pane(Color.FromRgb(0x51, 0xD4, 0xFF), Color.FromRgb(0x3F, 0xC6, 0xFF), 0, 2));
+        grid.Children.Add(Pane(Color.FromRgb(0x43, 0xCA, 0xFF), Color.FromRgb(0x2F, 0xB9, 0xFF), 2, 0));
+        grid.Children.Add(Pane(Color.FromRgb(0x2E, 0xB9, 0xFF), Color.FromRgb(0x1A, 0xA9, 0xFF), 2, 2));
+        return grid;
+    }
+
+    private static UIElement BuildWindowsSearchIcon(bool isDark) => new TextBlock
+    {
+        Text = "\uE721",
+        FontFamily = FluentIconFont,
+        FontSize = 25,
+        Foreground = new SolidColorBrush(isDark ? Color.FromArgb(232, 255, 255, 255) : Color.FromArgb(230, 30, 41, 59)),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private UIElement BuildAppIconVisual(DockAppDto app, string iconStyle)
+    {
+        BitmapImage? bmp = GetCachedIconBitmap(app.IconDataUrl);
+        if (bmp == null)
+        {
+            return new Border
+            {
+                Width = 36,
+                Height = 36,
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(ParseAccentColor(app.IconAccentHex)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = app.Name.Length > 0 ? app.Name.Substring(0, 1).ToUpperInvariant() : "?",
+                    FontFamily = UiFont,
+                    FontSize = 15,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+        }
+
+        if (iconStyle.Equals("original", StringComparison.OrdinalIgnoreCase))
+        {
+            var img = new Image
+            {
+                Source = bmp,
+                Width = 35,
+                Height = 35,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    Opacity = 0.45,
+                    BlurRadius = 5,
+                    ShadowDepth = 1.5,
+                    Direction = 270,
+                },
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            return img;
+        }
+
+        Color accent = ParseAccentColor(app.IconAccentHex);
+        if (app.IconFullBleed)
+        {
+            var tile = new Border
+            {
+                Width = 38,
+                Height = 38,
+                CornerRadius = new CornerRadius(10.5),
+                ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill },
+            };
+            return tile;
+        }
+
+        bool useDarkTile = iconStyle.Equals("dark-tile", StringComparison.OrdinalIgnoreCase) || app.IconLightMono;
+        Brush tileBg = useDarkTile
+            ? new LinearGradientBrush(
+                MixColors(Color.FromRgb(0x2E, 0x37, 0x4B), accent, 0.20),
+                MixColors(Color.FromRgb(0x14, 0x19, 0x25), accent, 0.16),
+                new Point(0, 0),
+                new Point(1, 1))
+            : new LinearGradientBrush(
+                Colors.White,
+                MixColors(Color.FromRgb(0xF2, 0xF6, 0xFC), accent, 0.20),
+                new Point(0, 0),
+                new Point(1, 1));
+
+        var innerImg = new Image
+        {
+            Source = bmp,
+            Stretch = Stretch.Uniform,
+        };
+        RenderOptions.SetBitmapScalingMode(innerImg, BitmapScalingMode.HighQuality);
+
+        return new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(10.5),
+            Padding = new Thickness(5),
+            Background = tileBg,
+            BorderThickness = new Thickness(0.5),
+            BorderBrush = new SolidColorBrush(useDarkTile ? Color.FromArgb(65, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = innerImg,
+        };
+    }
+
+    private BitmapImage? GetCachedIconBitmap(string? dataUrl)
+    {
+        if (string.IsNullOrWhiteSpace(dataUrl)) return null;
+        if (_iconCache.TryGetValue(dataUrl, out var cached)) return cached;
+
+        try
+        {
+            int comma = dataUrl.IndexOf(',');
+            if (comma < 0) return null;
+            byte[] bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.StreamSource = ms;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+
+            if (_iconCache.Count >= MaxIconCacheEntries && _iconCacheOrder.TryDequeue(out string? oldKey))
+            {
+                _iconCache.Remove(oldKey);
+            }
+            _iconCache[dataUrl] = bmp;
+            _iconCacheOrder.Enqueue(dataUrl);
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Color ParseAccentColor(string? hex)
+    {
+        if (!string.IsNullOrWhiteSpace(hex))
+        {
+            try
+            {
+                return (Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+            }
+            catch { }
+        }
+        return Color.FromRgb(59, 130, 246);
+    }
+
+    private static Color MixColors(Color a, Color b, double ratioB)
+    {
+        double ratioA = 1.0 - ratioB;
+        return Color.FromRgb(
+            (byte)Math.Clamp(Math.Round(a.R * ratioA + b.R * ratioB), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.G * ratioA + b.G * ratioB), 0, 255),
+            (byte)Math.Clamp(Math.Round(a.B * ratioA + b.B * ratioB), 0, 255));
+    }
+
+    private double GetSlotScreenCenterX(FrameworkElement el)
+    {
+        Point p = el.TranslatePoint(new Point(el.ActualWidth / 2.0, 0), this);
+        return GetWindowLeftDip() + p.X;
+    }
+
+    private void DockPill_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_dragActive) return;
+        _hoveredVisualIndex = -1;
+        UpdateMagnification(_controller.PinnedStore.Settings.DockMagnification, _controller.PinnedStore.Settings.InvertedLayout);
+        _controller.HideBarTooltip();
+    }
+
+    // ─── Window Geometry & WndProc ───────────────────────────────────────────
+    private double GetWindowLeftDip()
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        var rc = _appBarManager.CurrentPhysicalBounds;
+        return rc.Right > rc.Left ? rc.Left / mon.DpiScaleX : Left;
+    }
+
+    private double GetAnchorEdgeDip()
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        var rc = _appBarManager.CurrentPhysicalBounds;
+        bool atTop = _appBarManager.CurrentEdge == AppBarDockEdge.Top;
+        if (atTop)
+        {
+            return rc.Bottom > rc.Top ? rc.Bottom / mon.DpiScaleY : (mon.DipTop + AppBarManager.BottomBarDipHeight);
+        }
+        return rc.Bottom > rc.Top ? rc.Top / mon.DpiScaleY : (mon.DipBottom - AppBarManager.BottomBarDipHeight);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == (int)Win32Native.WM_MOUSEACTIVATE
+            || (msg == (int)Win32Native.WM_ACTIVATE && (wParam.ToInt64() & 0xFFFF) != 0)
+            || (msg == (int)Win32Native.WM_PARENTNOTIFY && (wParam.ToInt64() & 0xFFFF) == 0x0201))
+        {
+            _controller.NotifyDockInteracted();
+        }
+
+        if (msg == (int)Win32Native.WM_DPICHANGED)
+        {
+            MonitorService.Current?.NotifyDpiChanged();
+        }
+
+        if (msg == (int)_appBarManager.CallbackMessage)
+        {
+            int abn = wParam.ToInt32();
+            if (abn == 1) _appBarManager.UpdatePosition();
+            else if (abn == 2) _controller.CheckFullscreenStateNow();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public void Cleanup()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _controller.NativeDockStateChanged -= OnControllerStateChanged;
+        _iconCache.Clear();
+        _iconCacheOrder.Clear();
+        _appBarManager.Dispose();
+    }
+}

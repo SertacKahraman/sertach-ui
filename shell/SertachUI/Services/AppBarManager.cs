@@ -22,7 +22,7 @@ internal sealed class AppBarManager : IDisposable
     public const uint TopAppBarCallbackMessage = Win32Native.WM_USER + 0x102;
     public const uint BottomAppBarCallbackMessage = Win32Native.WM_USER + 0x101;
     public const double TopBarDipHeight = 26.0;
-    public const double BottomBarDipHeight = 56.0;
+    public const double BottomBarDipHeight = 64.0;
 
     private readonly double _dipHeight;
     private readonly uint _callbackMessage;

@@ -1,8 +1,6 @@
 using System.Diagnostics;
-using System.IO;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using SertachUI.Models;
 using SertachUI.Native;
@@ -10,16 +8,9 @@ using SertachUI.Windows;
 
 namespace SertachUI.Services;
 
-internal enum ShellSurface
-{
-    TopBar,
-    Dock,
-    Desktop,
-}
-
 /// <summary>
-/// Central coordinator shared by TopBarWindow, NavbarWindow (Dock), and DesktopSurfaceWindow.
-/// Uses targeted, diff-based IPC slices so idle CPU & memory usage stay minimal.
+/// Central coordinator shared by NativeTopBarWindow, NativeDockWindow, and DesktopSurfaceWindow.
+/// 100% pure native WPF — zero WebView2 / Chromium / JSON bridge overhead.
 /// </summary>
 internal sealed class ShellController : IDisposable
 {
@@ -35,36 +26,26 @@ internal sealed class ShellController : IDisposable
         "sticky-note",
     };
 
-    private static readonly JsonSerializerOptions PatchJsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
-
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _statusPollTimer;
     private readonly DispatcherTimer _luminanceTimer;
     private readonly DispatcherTimer _intelliHideTimer;
     private readonly DispatcherTimer _dockHwndHideDelayTimer;
-    private readonly DispatcherTimer _dockDragTimer;
-    private bool _isDockDragging;
-    private double _lastExternalDockDragX = double.NaN;
+    private readonly DispatcherTimer _startupTrimTimer;
     private readonly Action _requestShutdown;
     private readonly Action _requestRestart;
     private readonly List<Action> _surfaceRefreshers = new();
     private readonly List<Action> _barRepositioners = new();
     private readonly List<Action<bool>> _fullscreenHandlers = new();
-    private SettingsWindow? _settingsWindow;
 
-    private Action<string>? _topBarPost;
-    private Action<string>? _dockPost;
-    private Action<string>? _desktopPost;
+    private SettingsWindow? _settingsWindow;
+    private bool _isDockDragging;
     private Action<IReadOnlyList<string>>? _beginDesktopDragTrack;
     private Action? _stopDesktopDragTrack;
     private Action<IReadOnlyList<string>>? _executeDesktopNativeDrag;
     private IntPtr _topBarHwnd;
-    private string _lastSystemJson = string.Empty;
-    private string _lastDesktopTimerFingerprint = string.Empty;
-    private List<string> _cachedWidgetPhotoDataUrls = new();
+    private string _lastSystemFingerprint = string.Empty;
+    private List<BitmapSource> _cachedWidgetPhotos = new();
     private int _photoLoadGeneration;
     private bool _wasFullscreen;
 
@@ -76,9 +57,7 @@ internal sealed class ShellController : IDisposable
     private Func<Win32Native.RECT>? _topBoundsProvider;
     private Func<Win32Native.RECT>? _bottomBoundsProvider;
     private Func<double>? _topBarBottomDipProvider;
-    private Func<double>? _topBarLeftDipProvider;
     private Func<double>? _bottomBarTopDipProvider;
-    private Func<double>? _dockLeftDipProvider;
     private bool _isFullscreen;
     private int _fullscreenTickCounter;
     private bool _dockHidden;
@@ -100,16 +79,78 @@ internal sealed class ShellController : IDisposable
     public IslandEventMonitor IslandEvents { get; }
     public DownloadTrackerService DownloadTracker { get; }
     public IslandTimerService IslandTimer { get; }
+    public WidgetDataStore WidgetData { get; }
+    public WeatherService Weather { get; }
+    public CurrencyService Currency { get; }
     public BackdropLuminanceService TopLuminance { get; } = new();
     public BackdropLuminanceService BottomLuminance { get; } = new();
-    public TooltipHudWindow TooltipHud { get; }
-    public DockPreviewWindow DockPreview { get; }
-    public FlyoutMenuWindow FlyoutMenu { get; }
-    public StatusFlyoutWindow StatusFlyout { get; }
+    public WindowWorkAreaGuard WorkAreaGuard { get; }
+    private TooltipHudWindow? _tooltipHud;
+    private DockPreviewWindow? _dockPreview;
+    private FlyoutMenuWindow? _flyoutMenu;
+    private StatusFlyoutWindow? _statusFlyout;
+
+    public TooltipHudWindow TooltipHud => GetTooltipHud();
+    public DockPreviewWindow DockPreview => GetDockPreview();
+    public FlyoutMenuWindow FlyoutMenu => GetFlyoutMenu();
+    public StatusFlyoutWindow StatusFlyout => GetStatusFlyout();
+
+    private TooltipHudWindow GetTooltipHud()
+    {
+        if (_tooltipHud == null)
+        {
+            _tooltipHud = new TooltipHudWindow();
+            _tooltipHud.WindowActivateRequested += hwnd => WindowTracker.ActivateWindow(hwnd);
+            _tooltipHud.WindowCloseRequested += hwnd => WindowTracker.CloseWindow(hwnd);
+        }
+        return _tooltipHud;
+    }
+
+    private DockPreviewWindow GetDockPreview()
+    {
+        if (_dockPreview == null)
+        {
+            _dockPreview = new DockPreviewWindow();
+            _dockPreview.WindowActivateRequested += hwnd => WindowTracker.ActivateWindow(hwnd);
+            _dockPreview.WindowCloseRequested += hwnd => WindowTracker.CloseWindow(hwnd);
+        }
+        return _dockPreview;
+    }
+
+    private FlyoutMenuWindow GetFlyoutMenu()
+    {
+        if (_flyoutMenu == null)
+        {
+            _flyoutMenu = new FlyoutMenuWindow();
+            _flyoutMenu.ShouldDeferDeactivateClose = () =>
+                Win32Native.GetCursorPos(out var pt) && IsPointInsideStatusBar(pt);
+        }
+        return _flyoutMenu;
+    }
+
+    private StatusFlyoutWindow GetStatusFlyout()
+    {
+        _statusFlyout ??= new StatusFlyoutWindow(this);
+        return _statusFlyout;
+    }
     public NativeFlyoutPositioner NativeFlyouts { get; }
     public DynamicIslandWindow DynamicIsland { get; }
     public bool UseDevServer { get; }
     public bool IsDockHidden => _dockHidden;
+    public SystemStatusDto LastSystemStatus { get; private set; } = new();
+    public IReadOnlyList<BitmapSource> CachedWidgetPhotos => _cachedWidgetPhotos;
+
+    public event Action? NativeTopBarStateChanged;
+    public event Action? NativeDockStateChanged;
+    public event Action? NativeDesktopStateChanged;
+    public event Action? NativeDesktopItemsChanged;
+    public event Action? NativeDesktopSystemChanged;
+    public event Action? NativeDesktopMediaChanged;
+    public event Action<TimerActivitySnapshot>? NativeDesktopTimerChanged;
+    public event Action? NativeDesktopPhotosChanged;
+    public event Action<string>? NativeDesktopRenameRequested;
+    public event Action? NativeDesktopRefreshPulseRequested;
+    public event Action? NativeOpenWidgetGalleryRequested;
 
     public ShellController(
         Dispatcher dispatcher,
@@ -124,11 +165,20 @@ internal sealed class ShellController : IDisposable
 
         TaskbarGuard = new TaskbarGuard();
         DesktopGuard = new DesktopGuard();
+        WorkAreaGuard = new WindowWorkAreaGuard(
+            dispatcher,
+            GetReservedWorkAreaBounds,
+            () => _isFullscreen);
         PinnedStore = new PinnedAppsStore();
         EnsureActiveWidgetsInitialized();
         Monitors = new MonitorService(dispatcher, PinnedStore.Settings.TargetMonitorDevice);
         Monitors.DisplayConfigurationChanged += HandleDisplayConfigurationChanged;
         Loc.Initialize(PinnedStore.Settings.Language);
+
+        WidgetData = new WidgetDataStore();
+        Weather = new WeatherService(dispatcher);
+        Currency = new CurrencyService(dispatcher);
+
         var sharedIcons = new IconExtractor();
         WindowTracker = new WindowTrackerService(PinnedStore, sharedIcons, dispatcher);
         DesktopItems = new DesktopItemsService(dispatcher, sharedIcons);
@@ -136,15 +186,8 @@ internal sealed class ShellController : IDisposable
         ShellContextMenu = new ShellContextMenuService(dispatcher);
         SystemStatus = new SystemStatusService();
 
-        ShellContextMenu.RenameVerbRequested += path =>
-        {
-            string msg = JsonSerializer.Serialize(new { type = "desktop:startRename", path });
-            _desktopPost?.Invoke(msg);
-        };
-        ShellContextMenu.ToggleDockPinRequested += path =>
-        {
-            WindowTracker.TogglePinFromFilePath(path);
-        };
+        ShellContextMenu.RenameVerbRequested += path => NativeDesktopRenameRequested?.Invoke(path);
+        ShellContextMenu.ToggleDockPinRequested += path => WindowTracker.TogglePinFromFilePath(path);
         ShellContextMenu.BackgroundActionRequested += action =>
         {
             switch (action)
@@ -189,20 +232,12 @@ internal sealed class ShellController : IDisposable
                 DesktopItems.RefreshNow();
             });
         };
+
         MediaSession = new MediaSessionService(dispatcher);
         IslandEvents = new IslandEventMonitor(dispatcher, SystemStatus, PinnedStore.Settings);
         DownloadTracker = new DownloadTrackerService(dispatcher);
         IslandTimer = new IslandTimerService(dispatcher);
-        TooltipHud = new TooltipHudWindow();
-        TooltipHud.WindowActivateRequested += hwnd => WindowTracker.ActivateWindow(hwnd);
-        TooltipHud.WindowCloseRequested += hwnd => WindowTracker.CloseWindow(hwnd);
-        DockPreview = new DockPreviewWindow();
-        DockPreview.WindowActivateRequested += hwnd => WindowTracker.ActivateWindow(hwnd);
-        DockPreview.WindowCloseRequested += hwnd => WindowTracker.CloseWindow(hwnd);
-        FlyoutMenu = new FlyoutMenuWindow();
-        FlyoutMenu.ShouldDeferDeactivateClose = () =>
-            Win32Native.GetCursorPos(out var pt) && IsPointInsideStatusBar(pt);
-        StatusFlyout = new StatusFlyoutWindow(this);
+
         NativeFlyouts = new NativeFlyoutPositioner();
         WindowTracker.StartMenuOpened += hwnd => NativeFlyouts.NotifyStartMenuOpened(hwnd);
         WindowTracker.StartMenuClosed += () => NativeFlyouts.NotifyStartMenuClosed();
@@ -234,12 +269,15 @@ internal sealed class ShellController : IDisposable
             BroadcastApps();
             CheckFullscreenStateNow();
             TickIntelliHide(forceOverlapRefresh: true);
-            if (!_isFullscreen && PinnedStore.Settings.Theme == "adaptive" && SampleLuminanceIfChanged())
+            if (!_isFullscreen && UsesAdaptiveLuminance() && SampleLuminanceIfChanged())
             {
                 BroadcastUiState();
             }
         };
-        DesktopItems.ItemsChanged += BroadcastDesktopItems;
+        DesktopItems.ItemsChanged += () =>
+        {
+            if (!_disposed) NativeDesktopItemsChanged?.Invoke();
+        };
         MediaSession.MediaChanged += () =>
         {
             DynamicIsland.UpdateMedia(
@@ -248,14 +286,13 @@ internal sealed class ShellController : IDisposable
                 MediaSession.CurrentSiteIconPngBytes);
             if (IsWidgetActive("now-playing"))
             {
-                _desktopPost?.Invoke(SerializePatch(new SertachUIStateDto { Media = MediaSession.Current }));
+                NativeDesktopMediaChanged?.Invoke();
             }
         };
         IslandEvents.HudRequested += hud =>
         {
             if (_disposed || _isFullscreen) return;
-            // Suppress duplicate volume/brightness HUD while the user is already dragging sliders inside StatusFlyout
-            if (StatusFlyout.IsVisible && hud.Kind is IslandHudKind.Volume or IslandHudKind.Brightness)
+            if (_statusFlyout is { IsVisible: true } && hud.Kind is IslandHudKind.Volume or IslandHudKind.Brightness)
             {
                 return;
             }
@@ -272,8 +309,7 @@ internal sealed class ShellController : IDisposable
         };
         DownloadTracker.ActiveDownloadChanged += snap =>
         {
-            if (_disposed) return;
-            DynamicIsland.UpdateDownloadActivity(snap);
+            if (!_disposed) DynamicIsland.UpdateDownloadActivity(snap);
         };
         DownloadTracker.DownloadCompleted += (finalPath, fileName, totalBytes) =>
         {
@@ -284,7 +320,7 @@ internal sealed class ShellController : IDisposable
         {
             if (_disposed) return;
             DynamicIsland.UpdateTimerActivity(snap);
-            BroadcastDesktopTimerIfChanged(snap);
+            NativeDesktopTimerChanged?.Invoke(snap);
         };
 
         _statusPollTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
@@ -295,12 +331,7 @@ internal sealed class ShellController : IDisposable
         {
             if (_disposed) return;
             CheckFullscreenStateNow();
-
-            if (DynamicIsland.IsExpanded)
-            {
-                MediaSession.RefreshTimelineOnly();
-            }
-
+            if (DynamicIsland.IsExpanded) MediaSession.RefreshTimelineOnly();
             BroadcastSystemIfChanged();
         };
 
@@ -310,11 +341,8 @@ internal sealed class ShellController : IDisposable
         };
         _luminanceTimer.Tick += (_, _) =>
         {
-            if (_disposed || _isFullscreen || PinnedStore.Settings.Theme != "adaptive") return;
-            if (SampleLuminanceIfChanged())
-            {
-                BroadcastUiState();
-            }
+            if (_disposed || _isFullscreen || !UsesAdaptiveLuminance()) return;
+            if (SampleLuminanceIfChanged()) BroadcastUiState();
         };
 
         _dockHwndHideDelayTimer = new DispatcherTimer(DispatcherPriority.Normal, dispatcher)
@@ -324,10 +352,17 @@ internal sealed class ShellController : IDisposable
         _dockHwndHideDelayTimer.Tick += (_, _) =>
         {
             _dockHwndHideDelayTimer.Stop();
-            if (_dockHidden && !_disposed)
-            {
-                _setBottomDockVisibility?.Invoke(false);
-            }
+            if (_dockHidden && !_disposed) _setBottomDockVisibility?.Invoke(false);
+        };
+
+        _startupTrimTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(5),
+        };
+        _startupTrimTimer.Tick += (_, _) =>
+        {
+            _startupTrimTimer.Stop();
+            if (!_disposed) TrimHostWorkingSet();
         };
 
         _intelliHideTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher)
@@ -336,24 +371,14 @@ internal sealed class ShellController : IDisposable
         };
         _intelliHideTimer.Tick += (_, _) =>
         {
-            if (++_fullscreenTickCounter % 3 == 0)
-            {
-                CheckFullscreenStateNow();
-            }
+            if (++_fullscreenTickCounter % 3 == 0) CheckFullscreenStateNow();
             TickIntelliHide();
         };
-
-        _dockDragTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher)
-        {
-            Interval = TimeSpan.FromMilliseconds(16),
-        };
-        _dockDragTimer.Tick += (_, _) => TickDockExternalDrag();
     }
 
     public void RegisterBar(
         AppBarDockEdge edge,
         IntPtr hwnd,
-        Action<string> postJson,
         Action refreshSurface,
         Action repositionBar,
         Action<bool> setFullscreenHidden,
@@ -365,6 +390,7 @@ internal sealed class ShellController : IDisposable
         Func<double> anchorEdgeDipProvider,
         Func<double> windowLeftDipProvider)
     {
+        _ = windowLeftDipProvider;
         _surfaceRefreshers.Add(refreshSurface);
         _barRepositioners.Add(repositionBar);
         _fullscreenHandlers.Add(setFullscreenHidden);
@@ -372,37 +398,33 @@ internal sealed class ShellController : IDisposable
         if (edge == AppBarDockEdge.Top)
         {
             _topBarHwnd = hwnd;
-            _topBarPost = postJson;
             _applyStatusBarEdge = applyInvertedEdge;
             _topBoundsProvider = boundsProvider;
             _topBarBottomDipProvider = anchorEdgeDipProvider;
-            _topBarLeftDipProvider = windowLeftDipProvider;
         }
         else
         {
-            _dockPost = postJson;
             _applyDockEdge = applyInvertedEdge;
             _setDockCustomWidth = setCustomWidth;
             _setBottomDockVisibility = setVisibility;
             _setBottomDockAppBarReserve = setAppBarReserve;
             _bottomBoundsProvider = boundsProvider;
             _bottomBarTopDipProvider = anchorEdgeDipProvider;
-            _dockLeftDipProvider = windowLeftDipProvider;
         }
     }
 
     public void RegisterDesktopSurface(
-        Action<string> postJson,
         Action reposition,
         Action<IReadOnlyList<string>> beginDragTrack,
         Action stopDragTrack,
-        Action<IReadOnlyList<string>> executeNativeDrag)
+        Action<IReadOnlyList<string>> executeNativeDrag,
+        Action<bool>? setFullscreenPaused = null)
     {
-        _desktopPost = postJson;
         _beginDesktopDragTrack = beginDragTrack;
         _stopDesktopDragTrack = stopDragTrack;
         _executeDesktopNativeDrag = executeNativeDrag;
         _surfaceRefreshers.Add(reposition);
+        if (setFullscreenPaused != null) _fullscreenHandlers.Add(setFullscreenPaused);
     }
 
     public void StartTracking()
@@ -414,6 +436,7 @@ internal sealed class ShellController : IDisposable
         DynamicIsland.ShowAnchored();
         WindowTracker.Start();
         UpdateDockWindowWidth();
+        WorkAreaGuard.Start();
         DesktopItems.Start();
         _ = MediaSession.StartAsync();
         IslandEvents.Start();
@@ -427,9 +450,9 @@ internal sealed class ShellController : IDisposable
         _intelliHideTimer.Start();
         SampleLuminanceNow();
         TickIntelliHide(forceOverlapRefresh: true);
-        SendFullState(ShellSurface.TopBar);
-        SendFullState(ShellSurface.Dock);
-        SendFullState(ShellSurface.Desktop);
+        BroadcastSystemIfChanged(force: true);
+        BroadcastUiState();
+        _startupTrimTimer.Start();
     }
 
     public void CheckFullscreenStateNow()
@@ -481,20 +504,17 @@ internal sealed class ShellController : IDisposable
         int triggerRight = hasDockBand ? Math.Min(screen.Right - 140, dockRc.Right + 16) : (screen.Right - screen.Width / 4);
         bool cursorInDockBandX = hasCursor && pt.X >= triggerLeft && pt.X <= triggerRight;
 
-        // Only trigger reveal inside the centered dock horizontal band so top-right Close (X) and top-left tabs are NEVER blocked
-        bool cursorAtDockEdge = cursorInDockBandX && (dockAtTop
-            ? pt.Y <= screen.Top + 2
-            : pt.Y >= screen.Bottom - 3);
+        bool cursorAtDockEdge = cursorInDockBandX && (dockAtTop ? pt.Y <= screen.Top + 2 : pt.Y >= screen.Bottom - 3);
         bool cursorInsideRevealedDock = !_dockHidden && cursorInDockBandX && (dockAtTop
             ? (pt.Y >= screen.Top && pt.Y <= dockRc.Bottom + 8)
             : (pt.Y >= dockRc.Top - 8 && pt.Y <= screen.Bottom));
 
         bool wantReveal;
         if (_isDockDragging
-            || FlyoutMenu.IsVisible
+            || (_flyoutMenu is { IsVisible: true })
             || cursorAtDockEdge
             || cursorInsideRevealedDock
-            || (hasCursor && (TooltipHud.IsKeepingDockOpen(pt) || DockPreview.IsKeepingDockOpen(pt))))
+            || (hasCursor && ((_tooltipHud is { } th && th.IsKeepingDockOpen(pt)) || (_dockPreview is { } dp && dp.IsKeepingDockOpen(pt)))))
         {
             wantReveal = true;
         }
@@ -509,7 +529,6 @@ internal sealed class ShellController : IDisposable
         }
         else
         {
-            // "autohide" mode: only reveal on bottom edge hover
             wantReveal = false;
         }
 
@@ -521,13 +540,11 @@ internal sealed class ShellController : IDisposable
         }
 
         if (_dockHidden) return;
-
         if (_pendingHideSinceUtc == null)
         {
             _pendingHideSinceUtc = DateTime.UtcNow;
             return;
         }
-
         if ((DateTime.UtcNow - _pendingHideSinceUtc.Value).TotalMilliseconds >= 260)
         {
             _pendingHideSinceUtc = null;
@@ -542,8 +559,8 @@ internal sealed class ShellController : IDisposable
 
         if (hidden)
         {
-            TooltipHud.HideImmediate();
-            DockPreview.HideImmediate();
+            _tooltipHud?.HideImmediate();
+            _dockPreview?.HideImmediate();
             BroadcastUiState();
             _dockHwndHideDelayTimer.Stop();
             _dockHwndHideDelayTimer.Start();
@@ -572,19 +589,13 @@ internal sealed class ShellController : IDisposable
             if ((exStyle & Win32Native.WS_EX_TOOLWINDOW) != 0) return true;
 
             if (Win32Native.DwmGetWindowAttribute(hwnd, Win32Native.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0
-                && cloaked != 0)
-            {
-                return true;
-            }
+                && cloaked != 0) return true;
 
             var cls = new System.Text.StringBuilder(64);
             Win32Native.GetClassName(hwnd, cls, cls.Capacity);
             string className = cls.ToString();
             if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
-                or "Windows.UI.Core.CoreWindow" or "ForegroundStaging")
-            {
-                return true;
-            }
+                or "Windows.UI.Core.CoreWindow" or "ForegroundStaging") return true;
 
             if (Win32Native.DwmGetWindowAttribute(
                 hwnd,
@@ -597,7 +608,6 @@ internal sealed class ShellController : IDisposable
 
             if ((ext.Right - ext.Left) <= 2 || (ext.Bottom - ext.Top) <= 2) return true;
 
-            // Check intersection with SertachUI's target monitor + vertical reach into dock zone
             bool onTargetMonitor = ext.Right > screenBounds.Left + 8
                 && ext.Left < screenBounds.Right - 8
                 && ext.Bottom > screenBounds.Top + 8
@@ -608,16 +618,17 @@ internal sealed class ShellController : IDisposable
                 overlaps = true;
                 return false;
             }
-
             return true;
         }, IntPtr.Zero);
 
         return overlaps;
     }
 
+    private bool UsesAdaptiveLuminance() => PinnedStore.Settings.Theme == "adaptive";
+
     public void SampleLuminanceNow()
     {
-        if (PinnedStore.Settings.Theme != "adaptive") return;
+        if (!UsesAdaptiveLuminance()) return;
         if (_topBoundsProvider != null) TopLuminance.Sample(_topBoundsProvider());
         if (!_dockHidden && _bottomBoundsProvider != null) BottomLuminance.Sample(_bottomBoundsProvider());
     }
@@ -625,11 +636,10 @@ internal sealed class ShellController : IDisposable
     private bool SampleLuminanceIfChanged()
     {
         bool changed = false;
-        if (_topBoundsProvider != null && !StatusFlyout.IsVisible && !FlyoutMenu.IsVisible)
-        {
+        if (_topBoundsProvider != null && _statusFlyout is not { IsVisible: true } && _flyoutMenu is not { IsVisible: true })
             changed |= TopLuminance.Sample(_topBoundsProvider());
-        }
-        if (!_dockHidden && _bottomBoundsProvider != null) changed |= BottomLuminance.Sample(_bottomBoundsProvider());
+        if (!_dockHidden && _bottomBoundsProvider != null)
+            changed |= BottomLuminance.Sample(_bottomBoundsProvider());
         return changed;
     }
 
@@ -640,20 +650,13 @@ internal sealed class ShellController : IDisposable
         if (_topBoundsProvider == null) return false;
         var rc = _topBoundsProvider();
         if (rc.Right <= rc.Left || rc.Bottom <= rc.Top) return false;
-        return pt.X >= rc.Left - 2 && pt.X <= rc.Right + 2
-            && pt.Y >= rc.Top - 2 && pt.Y <= rc.Bottom + 2;
+        return pt.X >= rc.Left - 2 && pt.X <= rc.Right + 2 && pt.Y >= rc.Top - 2 && pt.Y <= rc.Bottom + 2;
     }
 
     public void KeepStatusBarOnTop()
     {
         if (_topBarHwnd == IntPtr.Zero || _isFullscreen) return;
-        Win32Native.SetWindowPos(
-            _topBarHwnd,
-            Win32Native.HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
+        Win32Native.SetWindowPos(_topBarHwnd, Win32Native.HWND_TOPMOST, 0, 0, 0, 0,
             Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_NOACTIVATE);
         EnsureDynamicIslandAboveStatusBar();
     }
@@ -661,125 +664,36 @@ internal sealed class ShellController : IDisposable
     public void EnsureDynamicIslandAboveStatusBar()
     {
         if (_disposed || _isFullscreen) return;
-        if (DynamicIsland.IsVisible)
-        {
-            DynamicIsland.EnsureTopmostWithoutActivating();
-        }
+        if (DynamicIsland.IsVisible) DynamicIsland.EnsureTopmostWithoutActivating();
     }
 
-    public void ApplySurfaceToWindow(IntPtr hwnd)
+    public void ApplySurfaceToWindow(IntPtr hwnd, AppBarDockEdge roleEdge = AppBarDockEdge.Top)
     {
         if (hwnd == IntPtr.Zero) return;
+        if (roleEdge == AppBarDockEdge.Bottom)
+        {
+            Win32Native.SetTransparentSurface(hwnd, acrylic: false, 0);
+            return;
+        }
         switch (PinnedStore.Settings.Theme)
         {
-            case "dark":
-                Win32Native.SetTransparentSurface(hwnd, acrylic: true, DarkAcrylicAbgr);
-                break;
-            case "light":
-                Win32Native.SetTransparentSurface(hwnd, acrylic: true, LightAcrylicAbgr);
-                break;
-            case "scrim":
-            case "adaptive":
-            default:
-                Win32Native.SetTransparentSurface(hwnd, acrylic: false, 0);
-                break;
-        }
-    }
-
-    private AdaptiveZonesDto BuildBotZones()
-    {
-        var botLum = BottomLuminance.Current;
-        return new AdaptiveZonesDto
-        {
-            Left = botLum.LeftLightBackdrop ? "light" : "dark",
-            Center = botLum.CenterLightBackdrop ? "light" : "dark",
-            Right = botLum.RightLightBackdrop ? "light" : "dark",
-        };
-    }
-
-    private AdaptiveZonesDto BuildTopZones()
-    {
-        var topLum = TopLuminance.Current;
-        return new AdaptiveZonesDto
-        {
-            Left = topLum.LeftLightBackdrop ? "light" : "dark",
-            Center = topLum.CenterLightBackdrop ? "light" : "dark",
-            Right = topLum.RightLightBackdrop ? "light" : "dark",
-        };
-    }
-
-    /// <summary>
-    /// Sends the initial full state tailored strictly to the requesting surface (zero cross-surface icon bloat).
-    /// </summary>
-    public void SendFullState(ShellSurface surface)
-    {
-        if (_disposed) return;
-
-        switch (surface)
-        {
-            case ShellSurface.TopBar:
-                if (_topBarPost == null) return;
-                _topBarPost(SerializePatch(new SertachUIStateDto
-                {
-                    IsNativeHost = true,
-                    ActiveApp = WindowTracker.CurrentActiveApp,
-                    System = SystemStatus.ReadStatus(WindowTracker.LastExternalForegroundWindow, TaskbarGuard.IsTaskbarHidden),
-                    Settings = PinnedStore.Settings,
-                    TopAdaptiveZones = BuildTopZones(),
-                    IslandExpanded = DynamicIsland.IsExpanded,
-                    Locale = Loc.GetUiBundle(),
-                }));
-                break;
-
-            case ShellSurface.Dock:
-                if (_dockPost == null) return;
-                _dockPost(SerializePatch(new SertachUIStateDto
-                {
-                    IsNativeHost = true,
-                    Apps = WindowTracker.CurrentApps.ToList(),
-                    Settings = PinnedStore.Settings,
-                    AdaptiveZones = BuildBotZones(),
-                    DockHidden = _dockHidden,
-                    Locale = Loc.GetUiBundle(),
-                }));
-                break;
-
-            case ShellSurface.Desktop:
-                if (_desktopPost == null) return;
-                _desktopPost(SerializePatch(new SertachUIStateDto
-                {
-                    IsNativeHost = true,
-                    DesktopItems = DesktopItems.CurrentItems.ToList(),
-                    System = SystemStatus.ReadStatus(
-                        WindowTracker.LastExternalForegroundWindow,
-                        TaskbarGuard.IsTaskbarHidden,
-                        includeNetworkSpeed: IsWidgetActive("network-speed"),
-                        includeDrives: IsWidgetActive("storage")),
-                    Settings = PinnedStore.Settings,
-                    Locale = Loc.GetUiBundle(),
-                    Timer = BuildTimerDto(IslandTimer.Current),
-                    Media = IsWidgetActive("now-playing") ? MediaSession.Current : null,
-                    WidgetPhotoDataUrls = _cachedWidgetPhotoDataUrls.ToList(),
-                }));
-                break;
+            case "dark": Win32Native.SetTransparentSurface(hwnd, acrylic: true, DarkAcrylicAbgr); break;
+            case "light": Win32Native.SetTransparentSurface(hwnd, acrylic: true, LightAcrylicAbgr); break;
+            default: Win32Native.SetTransparentSurface(hwnd, acrylic: false, 0); break;
         }
     }
 
     private void UpdateDockWindowWidth()
     {
         if (_setDockCustomWidth == null) return;
-        var apps = WindowTracker.CurrentApps;
-        int pinned = 0;
-        int runningOnly = 0;
-        foreach (var a in apps)
+        int pinned = 0, runningOnly = 0;
+        foreach (var a in WindowTracker.CurrentApps)
         {
             if (a.Pinned) pinned++;
             else if (a.Running) runningOnly++;
         }
-
-        // Start and Windows Search buttons + pinned + running-only icons, 49 DIP per slot + separator and edge padding.
         int totalIcons = 2 + pinned + runningOnly;
-        double dipWidth = totalIcons * 49.0 + (runningOnly > 0 ? 16.0 : 0.0) + 34.0;
+        double dipWidth = totalIcons * 49.0 + (runningOnly > 0 ? 16.0 : 0.0) + 64.0;
         _setDockCustomWidth(dipWidth);
     }
 
@@ -787,920 +701,127 @@ internal sealed class ShellController : IDisposable
     {
         if (_disposed) return;
         UpdateDockWindowWidth();
-        if (_dockPost != null)
-        {
-            _dockPost(SerializePatch(new SertachUIStateDto
-            {
-                Apps = WindowTracker.CurrentApps.ToList(),
-                ActiveApp = WindowTracker.CurrentActiveApp,
-            }));
-        }
-        if (_topBarPost != null)
-        {
-            _topBarPost(SerializePatch(new SertachUIStateDto
-            {
-                ActiveApp = WindowTracker.CurrentActiveApp,
-            }));
-        }
-    }
-
-    private void BroadcastDesktopItems()
-    {
-        if (_disposed || _desktopPost == null) return;
-        _desktopPost(SerializePatch(new SertachUIStateDto
-        {
-            DesktopItems = DesktopItems.CurrentItems.ToList(),
-        }));
+        NativeDockStateChanged?.Invoke();
     }
 
     public void BroadcastSystemIfChanged(bool force = false)
     {
-        if (_disposed || (_topBarPost == null && _desktopPost == null)) return;
+        if (_disposed) return;
 
+        bool needNet = IsWidgetActive("network-speed");
+        bool needDrives = IsWidgetActive("storage");
         var sys = SystemStatus.ReadStatus(
             WindowTracker.LastExternalForegroundWindow,
             TaskbarGuard.IsTaskbarHidden,
-            includeNetworkSpeed: IsWidgetActive("network-speed"),
-            includeDrives: IsWidgetActive("storage"));
+            includeNetworkSpeed: needNet,
+            includeDrives: needDrives);
 
         IslandEvents.CheckBatterySnapshot(sys.HasBattery, sys.BatteryPercent, sys.BatteryCharging);
 
-        string json = SerializePatch(new SertachUIStateDto { System = sys });
-        if (!force && string.Equals(json, _lastSystemJson, StringComparison.Ordinal))
-        {
-            return;
-        }
-        _lastSystemJson = json;
+        string driveFp = sys.Drives != null ? string.Join(",", sys.Drives.Select(d => $"{d.Name}:{d.UsedPercent}")) : "";
+        string fp = $"{sys.WifiConnected}|{sys.WifiSsid}|{sys.WifiSignalPercent}|{sys.Volume}|{sys.Muted}|{sys.HasBattery}|{sys.BatteryPercent}|{sys.BatteryCharging}|{sys.KeyboardLayout}|{sys.CpuPercent}|{sys.RamPercent}|{sys.WindowsTaskbarHidden}|{sys.SystemUsesLightTheme}|{sys.NetDownBps:0}|{sys.NetUpBps:0}|{driveFp}";
+        if (!force && string.Equals(fp, _lastSystemFingerprint, StringComparison.Ordinal)) return;
 
-        _topBarPost?.Invoke(json);
-        if (PinnedStore.Settings.ShowDesktopWidgets)
-        {
-            _desktopPost?.Invoke(json);
-        }
+        _lastSystemFingerprint = fp;
+        LastSystemStatus = sys;
+        NativeTopBarStateChanged?.Invoke();
+        if (PinnedStore.Settings.ShowDesktopWidgets) NativeDesktopSystemChanged?.Invoke();
     }
 
     private void BroadcastUiState()
     {
         if (_disposed) return;
-        string json = SerializePatch(new SertachUIStateDto
-        {
-            Settings = PinnedStore.Settings,
-            AdaptiveZones = BuildBotZones(),
-            TopAdaptiveZones = BuildTopZones(),
-            DockHidden = _dockHidden,
-            IslandExpanded = DynamicIsland.IsExpanded,
-        });
-        _topBarPost?.Invoke(json);
-        _dockPost?.Invoke(json);
-        _desktopPost?.Invoke(json);
+        NativeTopBarStateChanged?.Invoke();
+        NativeDockStateChanged?.Invoke();
+        NativeDesktopStateChanged?.Invoke();
     }
 
-    private static string SerializePatch(SertachUIStateDto patch) =>
-        JsonSerializer.Serialize(new { type = "shell:state", payload = patch }, PatchJsonOptions);
-
-    public void HandleBridgeMessage(string rawJson, IReadOnlyList<string>? droppedFilePaths = null)
-    {
-        try
-        {
-            var msg = JsonSerializer.Deserialize<IncomingBridgeMessage>(rawJson);
-            if (msg == null || string.IsNullOrWhiteSpace(msg.Type)) return;
-
-            bool fromStatusBar = msg.FromTop ?? false;
-            bool inverted = PinnedStore.Settings.InvertedLayout;
-            bool placeBelow = fromStatusBar ? !inverted : inverted;
-            bool isDarkPopup = ResolvePopupDarkTheme(fromStatusBar);
-            double edgeY = fromStatusBar ? GetTopBarBottomDip() : GetBottomBarTopDip();
-            double xOffset = fromStatusBar ? GetStatusBarLeftDip() : GetDockLeftDip();
-
-            switch (msg.Type)
-            {
-                case "shell:ready":
-                    SampleLuminanceNow();
-                    switch (msg.Payload)
-                    {
-                        case "topbar": SendFullState(ShellSurface.TopBar); break;
-                        case "dock": SendFullState(ShellSurface.Dock); break;
-                        case "desktop": SendFullState(ShellSurface.Desktop); break;
-                        default:
-                            SendFullState(ShellSurface.TopBar);
-                            SendFullState(ShellSurface.Dock);
-                            SendFullState(ShellSurface.Desktop);
-                            break;
-                    }
-                    break;
-
-                case "dock:activate":
-                    if (!string.IsNullOrEmpty(msg.AppId))
-                    {
-                        NativeFlyouts.ClearPendingStartDismiss();
-                        TooltipHud.HideImmediate();
-                        DockPreview.HideImmediate();
-                        WindowTracker.ActivateApp(msg.AppId);
-                    }
-                    break;
-
-                case "dock:close":
-                    if (!string.IsNullOrEmpty(msg.AppId)) WindowTracker.CloseApp(msg.AppId);
-                    break;
-
-                case "dock:togglePin":
-                    if (!string.IsNullOrEmpty(msg.AppId)) WindowTracker.TogglePin(msg.AppId);
-                    break;
-
-                case "dock:reorderPinned":
-                    if (msg.OrderedIds is { Count: > 0 })
-                    {
-                        WindowTracker.ReorderPinnedApps(msg.OrderedIds);
-                    }
-                    break;
-
-                case "dock:pinAt":
-                    if (!string.IsNullOrEmpty(msg.AppId) && msg.TargetIndex.HasValue)
-                    {
-                        WindowTracker.PinAppAt(msg.AppId, msg.TargetIndex.Value);
-                    }
-                    break;
-
-                case "dock:dragStart":
-                    StartDockDragTracking();
-                    break;
-
-                case "dock:dragEnd":
-                    StopDockDragTracking();
-                    break;
-
-                case "system:setVolume":
-                    if (msg.Volume.HasValue)
-                    {
-                        SystemStatus.SetVolume(msg.Volume.Value);
-                        BroadcastSystemIfChanged(force: true);
-                    }
-                    break;
-
-                case "system:toggleMute":
-                    SystemStatus.ToggleMute();
-                    BroadcastSystemIfChanged(force: true);
-                    break;
-
-                case "system:cycleKeyboardLayout":
-                    SystemStatus.CycleKeyboardLayout(WindowTracker.LastExternalForegroundWindow);
-                    _dispatcher.InvokeAsync(async () =>
-                    {
-                        await Task.Delay(120);
-                        BroadcastSystemIfChanged(force: true);
-                    });
-                    break;
-
-                case "system:toggleWifi":
-                    OpenStatusFlyout(StatusFlyoutMode.Wifi, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    break;
-
-                case "action:control-center":
-                    OpenStatusFlyout(StatusFlyoutMode.ControlCenter, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    break;
-
-                case "action:tray-item":
-                    {
-                        StatusFlyoutMode mode = msg.Payload switch
-                        {
-                            "wifi" => StatusFlyoutMode.Wifi,
-                            "battery" => StatusFlyoutMode.Battery,
-                            "volume" => StatusFlyoutMode.Volume,
-                            _ => StatusFlyoutMode.ControlCenter,
-                        };
-                        OpenStatusFlyout(mode, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    }
-                    break;
-
-                case "action:start":
-                case "action:app-drawer":
-                    StatusFlyout.CloseFlyout();
-                    OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.StartMenu);
-                    break;
-
-                case "action:search":
-                    OpenStatusFlyout(StatusFlyoutMode.Search, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    break;
-
-                case "action:windows-search":
-                    OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.Search);
-                    break;
-
-                case "action:screenshot":
-                    TooltipHud.HideImmediate();
-                    DockPreview.HideImmediate();
-                    FlyoutMenu.Hide();
-                    StatusFlyout.CloseFlyout();
-                    _dispatcher.InvokeAsync(async () =>
-                    {
-                        await Task.Delay(65);
-                        Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_LSHIFT, Win32Native.VK_S);
-                    });
-                    break;
-
-                case "action:projection":
-                    StatusFlyout.CloseFlyout();
-                    Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_P);
-                    break;
-
-                case "action:calendar":
-                    OpenStatusFlyout(StatusFlyoutMode.Calendar, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    break;
-
-                case "action:system-tray":
-                    OpenStatusFlyout(StatusFlyoutMode.SystemTray, msg.X.HasValue ? msg.X.Value + xOffset : null, fromStatusBar);
-                    break;
-
-                case "action:widget-gallery":
-                    TooltipHud.HideImmediate();
-                    DockPreview.HideImmediate();
-                    FlyoutMenu.Hide();
-                    StatusFlyout.CloseFlyout();
-                    OpenWidgetGallery();
-                    break;
-
-                case "action:celia":
-                    OpenShellQuickMenu(
-                        msg.X.HasValue ? (msg.X.Value + xOffset) : (Monitors.ResolveTargetMonitor().DipRight - 40),
-                        fromStatusBar);
-                    break;
-
-                case "media:playPause":
-                    _ = MediaSession.TogglePlayPauseAsync();
-                    break;
-
-                case "media:next":
-                    _ = MediaSession.SkipNextAsync();
-                    break;
-
-                case "media:previous":
-                    _ = MediaSession.SkipPreviousAsync();
-                    break;
-
-                case "desktop:open":
-                    if (!string.IsNullOrEmpty(msg.Path)) DesktopItems.OpenItem(msg.Path);
-                    break;
-
-                case "desktop:requestContextMenu":
-                    {
-                        string? targetPath = msg.Path;
-                        double x = msg.X ?? 120;
-                        double y = msg.Y ?? 120;
-                        bool showIcons = PinnedStore.Settings.ShowDesktopIcons;
-                        bool showWidgets = PinnedStore.Settings.ShowDesktopWidgets;
-                        bool invertedLayout = PinnedStore.Settings.InvertedLayout;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
-                        {
-                            ShellMenuSessionDto? menuDto;
-                            if (!string.IsNullOrEmpty(targetPath))
-                            {
-                                bool canPin = PinnedStore.CanPinFilePath(targetPath);
-                                bool isPinned = canPin && PinnedStore.IsFilePathPinned(targetPath);
-                                menuDto = ShellContextMenu.BuildMenuForDesktopItem(targetPath, x, y, canPin, isPinned);
-                            }
-                            else
-                            {
-                                menuDto = ShellContextMenu.BuildMenuForDesktopBackground(showIcons, showWidgets, invertedLayout, x, y);
-                            }
-
-                            if (menuDto != null)
-                            {
-                                string payloadJson = JsonSerializer.Serialize(new
-                                {
-                                    type = "desktop:menuData",
-                                    payload = menuDto,
-                                }, PatchJsonOptions);
-                                _desktopPost?.Invoke(payloadJson);
-                            }
-                        }));
-                    }
-                    break;
-
-                case "desktop:expandSubmenu":
-                    if (msg.SessionId.HasValue && !string.IsNullOrEmpty(msg.SubmenuKey))
-                    {
-                        int sid = msg.SessionId.Value;
-                        string key = msg.SubmenuKey;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
-                        {
-                            var children = ShellContextMenu.ExpandSubmenu(sid, key);
-                            string payloadJson = JsonSerializer.Serialize(new
-                            {
-                                type = "desktop:submenuData",
-                                sessionId = sid,
-                                submenuKey = key,
-                                items = children,
-                            }, PatchJsonOptions);
-                            _desktopPost?.Invoke(payloadJson);
-                        }));
-                    }
-                    break;
-
-                case "desktop:invokeMenuCommand":
-                    if (msg.SessionId.HasValue && msg.CmdId.HasValue)
-                    {
-                        int sid = msg.SessionId.Value;
-                        int cmdId = msg.CmdId.Value;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
-                        {
-                            ShellContextMenu.InvokeCommand(sid, cmdId);
-                        }));
-                    }
-                    break;
-
-                case "desktop:closeMenu":
-                    if (msg.SessionId.HasValue)
-                    {
-                        int sid = msg.SessionId.Value;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
-                        {
-                            ShellContextMenu.CloseSession(sid);
-                        }));
-                    }
-                    break;
-
-                case "desktop:reveal":
-                    if (!string.IsNullOrEmpty(msg.Path)) DesktopItems.RevealInExplorer(msg.Path);
-                    break;
-
-                case "desktop:rename":
-                    if (!string.IsNullOrEmpty(msg.Path) && !string.IsNullOrEmpty(msg.NewName))
-                    {
-                        DesktopItems.RenameItem(msg.Path, msg.NewName);
-                    }
-                    break;
-
-                case "desktop:recycle":
-                    if (!string.IsNullOrEmpty(msg.Path)) DesktopItems.MoveToRecycleBin(msg.Path);
-                    break;
-
-                case "desktop:emptyRecycleBin":
-                    DesktopItems.EmptyRecycleBin();
-                    break;
-
-                case "desktop:newFolder":
-                    DesktopItems.CreateNewFolder();
-                    break;
-
-                case "desktop:move":
-                    if (!string.IsNullOrEmpty(msg.Path) && msg.Col.HasValue && msg.Row.HasValue)
-                    {
-                        DesktopItems.UpdatePosition(msg.Path, msg.Col.Value, msg.Row.Value, msg.MaxCols, msg.MaxRows);
-                    }
-                    break;
-
-                case "desktop:moveBatch":
-                    if (msg.Moves is { Count: > 0 })
-                    {
-                        DesktopItems.UpdatePositionsBatch(msg.Moves, msg.MaxCols, msg.MaxRows);
-                    }
-                    break;
-
-                case "desktop:externalDrop":
-                    if (droppedFilePaths is { Count: > 0 })
-                    {
-                        DesktopItems.HandleExternalFileDrop(
-                            droppedFilePaths,
-                            msg.Col ?? 0,
-                            msg.Row ?? 0,
-                            msg.MaxCols,
-                            msg.MaxRows,
-                            msg.TargetFolderPath,
-                            msg.CtrlKey ?? false,
-                            msg.ShiftKey ?? false,
-                            msg.AltKey ?? false);
-                    }
-                    break;
-
-                case "desktop:dropIntoTarget":
-                    if (msg.SourcePaths is { Count: > 0 } && !string.IsNullOrWhiteSpace(msg.TargetFolderPath))
-                    {
-                        DesktopItems.HandleExternalFileDrop(
-                            msg.SourcePaths,
-                            0,
-                            0,
-                            null,
-                            null,
-                            msg.TargetFolderPath,
-                            msg.CtrlKey ?? false,
-                            msg.ShiftKey ?? false,
-                            msg.AltKey ?? false);
-                    }
-                    break;
-
-                case "desktop:dragStart":
-                    if (msg.SourcePaths is { Count: > 0 })
-                    {
-                        _beginDesktopDragTrack?.Invoke(msg.SourcePaths);
-                    }
-                    break;
-
-                case "desktop:dragEnd":
-                    _stopDesktopDragTrack?.Invoke();
-                    break;
-
-                case "desktop:beginNativeDrag":
-                    if (msg.SourcePaths is { Count: > 0 })
-                    {
-                        var paths = msg.SourcePaths;
-                        _dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-                        {
-                            _executeDesktopNativeDrag?.Invoke(paths);
-                        }));
-                    }
-                    break;
-
-                case "desktop:gridMetrics":
-                    if (msg.MaxCols.HasValue && msg.MaxRows.HasValue)
-                    {
-                        DesktopItems.UpdateGridMetrics(msg.MaxCols.Value, msg.MaxRows.Value);
-                    }
-                    break;
-
-                case "desktop:sort":
-                    DesktopItems.SortDesktop(msg.Payload ?? "name");
-                    break;
-
-                case "desktop:refresh":
-                    RefreshDesktopFull();
-                    break;
-
-                case "desktop:wallpaperSettings":
-                    LaunchShellUri("ms-settings:personalization-background");
-                    break;
-
-                case "desktop:toggleIcons":
-                    PinnedStore.Settings.ShowDesktopIcons = !PinnedStore.Settings.ShowDesktopIcons;
-                    PinnedStore.SaveSettings();
-                    BroadcastUiState();
-                    break;
-
-                case "desktop:toggleWidgets":
-                    PinnedStore.Settings.ShowDesktopWidgets = !PinnedStore.Settings.ShowDesktopWidgets;
-                    PinnedStore.SaveSettings();
-                    BroadcastUiState();
-                    break;
-
-                case "widget:move":
-                    if (!string.IsNullOrWhiteSpace(msg.WidgetId) && msg.X.HasValue && msg.Y.HasValue)
-                    {
-                        PinnedStore.Settings.WidgetPositions ??= new();
-                        PinnedStore.Settings.WidgetPositions[msg.WidgetId] = new WidgetPositionDto
-                        {
-                            X = Math.Round(msg.X.Value),
-                            Y = Math.Round(msg.Y.Value),
-                        };
-                        PinnedStore.SaveSettings();
-                        _desktopPost?.Invoke(SerializePatch(new SertachUIStateDto { Settings = PinnedStore.Settings }));
-                    }
-                    break;
-
-                case "widget:resetPositions":
-                    ResetWidgetPositions();
-                    break;
-
-                case "widget:toggleClockStyle":
-                    UpdateWidgetSettings(s =>
-                    {
-                        s.ClockStyle = string.Equals(s.ClockStyle, "analog", StringComparison.OrdinalIgnoreCase)
-                            ? "flip"
-                            : "analog";
-                    });
-                    break;
-
-                case "widget:hide":
-                    if (!string.IsNullOrWhiteSpace(msg.WidgetId))
-                    {
-                        HideIndividualWidget(msg.WidgetId);
-                    }
-                    break;
-
-                case "widget:toggle":
-                    if (!string.IsNullOrWhiteSpace(msg.WidgetId))
-                    {
-                        ToggleWidgetActive(msg.WidgetId);
-                    }
-                    break;
-
-                case "widget:openGallery":
-                    OpenWidgetGallery();
-                    break;
-
-                case "system:lockScreen":
-                    Win32Native.LockWorkStation();
-                    break;
-
-                case "system:openSettings":
-                    _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => OpenSettingsWindow(0)));
-                    break;
-
-                case "system:openPath":
-                    if (!string.IsNullOrWhiteSpace(msg.Path))
-                    {
-                        DesktopItems.OpenItem(msg.Path);
-                    }
-                    break;
-
-                case "widget:pickPhoto":
-                    _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(PickWidgetPhotos));
-                    break;
-
-                case "widget:pickPhotoFolder":
-                    _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(PickWidgetPhotoFolder));
-                    break;
-
-                case "widget:clearPhotos":
-                    ClearWidgetPhotos();
-                    break;
-
-                case "timer:start":
-                    IslandTimer.Start(TimeSpan.FromMinutes(Math.Clamp(msg.Minutes ?? 5, 1, 180)));
-                    break;
-
-                case "timer:togglePause":
-                    IslandTimer.TogglePause();
-                    break;
-
-                case "timer:addMinutes":
-                    IslandTimer.AddMinutes(msg.Minutes ?? 1);
-                    break;
-
-                case "timer:cancel":
-                    IslandTimer.Cancel();
-                    break;
-
-                case "timer:dismiss":
-                    IslandTimer.DismissFinishedAlert();
-                    break;
-
-                case "island:expand":
-                    if (MediaSession.Current.HasMedia)
-                    {
-                        TooltipHud.HideImmediate();
-                        DockPreview.HideImmediate();
-                        MediaSession.RefreshTimelineOnly();
-                        DynamicIsland.UpdateMedia(
-                            MediaSession.Current,
-                            MediaSession.CurrentThumbnailPngBytes,
-                            MediaSession.CurrentSiteIconPngBytes);
-                        DynamicIsland.Expand();
-                    }
-                    break;
-
-                case "island:collapse":
-                    DynamicIsland.Collapse();
-                    break;
-
-                case "topbar:openMenu":
-                    if (!string.IsNullOrEmpty(msg.Menu))
-                    {
-                        OpenTopMenu(msg.Menu, (msg.X ?? 24) + GetStatusBarLeftDip());
-                    }
-                    break;
-
-                case "ui:hoverTooltip":
-                    if (msg.X.HasValue)
-                    {
-                        double screenAnchorX = msg.X.Value + xOffset;
-                        if (!fromStatusBar && !string.IsNullOrEmpty(msg.AppId))
-                        {
-                            var (appName, windows) = WindowTracker.GetAppWindows(msg.AppId);
-                            if (windows.Count > 0)
-                            {
-                                TooltipHud.HideImmediate();
-                                string title = !string.IsNullOrWhiteSpace(appName) ? appName : (msg.Label ?? string.Empty);
-                                DockPreview.ShowRunningAppPreviews(title, windows, screenAnchorX, edgeY, isDarkPopup, placeBelow: placeBelow);
-                                break;
-                            }
-                        }
-
-                        DockPreview.HideImmediate();
-                        if (!string.IsNullOrWhiteSpace(msg.Label))
-                        {
-                            TooltipHud.ShowAppTooltip(msg.Label, screenAnchorX, edgeY, isDarkPopup, placeBelow: placeBelow);
-                        }
-                    }
-                    break;
-
-                case "ui:hideTooltip":
-                    TooltipHud.RequestDelayedHide();
-                    DockPreview.RequestDelayedHide();
-                    break;
-
-                case "ui:volumeHud":
-                    if (msg.Volume.HasValue && msg.X.HasValue)
-                    {
-                        DockPreview.HideImmediate();
-                        TooltipHud.ShowVolumeHud(msg.Volume.Value, msg.Muted ?? false, msg.X.Value + xOffset, edgeY, isDarkPopup, placeBelow: placeBelow);
-                    }
-                    break;
-
-                case "ui:openDockMenu":
-                    if (!string.IsNullOrEmpty(msg.AppId) && msg.X.HasValue)
-                    {
-                        OpenDockContextMenu(msg.AppId, msg.X.Value + GetDockLeftDip());
-                    }
-                    break;
-
-                case "ui:openTrayMenu":
-                    OpenShellQuickMenu(
-                        msg.X.HasValue ? (msg.X.Value + xOffset) : (Monitors.ResolveTargetMonitor().DipRight - 180),
-                        fromStatusBar);
-                    break;
-            }
-        }
-        catch (Exception ex)
-        {
-            ShellLogger.Error("HandleBridgeMessage error", ex);
-        }
-    }
-
+    public void SetDockDragging(bool dragging) => _isDockDragging = dragging;
     public void NotifyDockInteracted() => NativeFlyouts.NotifyDockInteracted();
 
-    private void StartDockDragTracking()
+    public void ShowBarTooltip(string label, double screenAnchorDipX, bool fromStatusBar, string? appId = null)
     {
-        if (_disposed) return;
-        _isDockDragging = true;
-        _lastExternalDockDragX = double.NaN;
-        _dockDragTimer.Start();
-    }
-
-    private void StopDockDragTracking()
-    {
-        _isDockDragging = false;
-        _lastExternalDockDragX = double.NaN;
-        _dockDragTimer.Stop();
-    }
-
-    private void TickDockExternalDrag()
-    {
-        if (_disposed || !_isDockDragging)
-        {
-            StopDockDragTracking();
-            return;
-        }
-
-        // If user released left mouse button anywhere on screen (even outside Dock HWND), commit immediately
-        if ((Win32Native.GetAsyncKeyState(Win32Native.VK_LBUTTON) & 0x8000) == 0)
-        {
-            StopDockDragTracking();
-            _dockPost?.Invoke("{\"type\":\"dock:externalDragEnd\"}");
-            return;
-        }
-
-        if (!Win32Native.GetCursorPos(out var pt)) return;
-        var dockRc = _bottomBoundsProvider?.Invoke() ?? default;
-        if (dockRc.Right <= dockRc.Left || dockRc.Bottom <= dockRc.Top) return;
-
-        // While cursor is outside the Dock HWND, keep feeding exact Dock-local DIP X at 60fps so the icon never freezes
-        bool insideDock = pt.X >= dockRc.Left && pt.X <= dockRc.Right
-            && pt.Y >= dockRc.Top && pt.Y <= dockRc.Bottom;
-        if (insideDock)
-        {
-            _lastExternalDockDragX = double.NaN;
-            return;
-        }
-
-        var mon = Monitors.ResolveTargetMonitor();
-        double localDipX = (pt.X - dockRc.Left) / mon.DpiScaleX;
-        if (double.IsNaN(_lastExternalDockDragX) || Math.Abs(localDipX - _lastExternalDockDragX) >= 0.5)
-        {
-            _lastExternalDockDragX = localDipX;
-            string payload = JsonSerializer.Serialize(new { type = "dock:externalDragMove", x = localDipX });
-            _dockPost?.Invoke(payload);
-        }
-    }
-
-    private void OpenStatusFlyout(StatusFlyoutMode mode, double? anchorCenterDipX, bool fromStatusBar)
-    {
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-
         bool inverted = PinnedStore.Settings.InvertedLayout;
-        bool openBelow = fromStatusBar ? !inverted : inverted;
+        bool isDarkPopup = ResolvePopupDarkTheme(fromStatusBar);
+        bool placeBelow = fromStatusBar ? !inverted : inverted;
         double edgeY = fromStatusBar ? GetTopBarBottomDip() : GetBottomBarTopDip();
-        bool isDark = ResolvePopupDarkTheme(fromStatusBar);
 
-        StatusFlyout.ToggleOrOpen(mode, anchorCenterDipX, edgeY, isDark, openBelow);
-    }
-
-    private void OpenNativeWindowsFlyout(NativeWindowsFlyoutKind kind)
-    {
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
-
-        var statusRc = _topBoundsProvider?.Invoke() ?? default;
-        var dockRc = _bottomBoundsProvider?.Invoke() ?? default;
-        NativeFlyouts.OpenAndPosition(kind, PinnedStore.Settings.InvertedLayout, MediaSession.Current.HasMedia, statusRc, dockRc);
-    }
-
-    private void OpenTopMenu(string menuId, double anchorLeftDipX)
-    {
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        bool isDark = ResolvePopupDarkTheme(fromTop: true);
-        double topY = GetTopBarBottomDip();
-
-        switch (menuId)
+        if (!fromStatusBar && !string.IsNullOrEmpty(appId))
         {
-            case "system":
-                OpenSystemMenu(anchorLeftDipX, topY, isDark);
-                break;
-            case "app":
-                OpenActiveAppMenu(anchorLeftDipX, topY, isDark);
-                break;
-            case "window":
-                OpenWindowMenu(anchorLeftDipX, topY, isDark);
-                break;
-            case "desktop":
-                OpenDesktopMenu(anchorLeftDipX, topY, isDark);
-                break;
-            case "tools":
-                OpenToolsMenu(anchorLeftDipX, topY, isDark);
-                break;
-        }
-    }
-
-    private void OpenSystemMenu(double x, double topY, bool isDark)
-    {
-        string themeLabel = GetThemeDisplayName();
-        string iconLabel = GetIconStyleDisplayName();
-
-        var actions = new List<FlyoutMenuAction>
-        {
-            new() { Label = "Bu Bilgisayar Hakkında", OnClick = () => LaunchShellUri("ms-settings:about") },
-            new() { Label = "Windows Ayarları", Badge = "Win+I", OnClick = () => LaunchShellUri("ms-settings:") },
-            new() { Label = "Görev Yöneticisi", OnClick = () => LaunchShellUri("taskmgr.exe") },
-            new()
+            var (appName, windows) = WindowTracker.GetAppWindows(appId);
+            if (windows.Count > 0)
             {
-                Label = "Arka Plan Modu",
-                Badge = themeLabel,
-                IsSeparatorBefore = true,
-                OnClick = CycleThemeMode,
-            },
-            new()
-            {
-                Label = "Dock İkon Stili",
-                Badge = iconLabel,
-                OnClick = CycleIconStyle,
-            },
-            new()
-            {
-                Label = TaskbarGuard.IsTaskbarHidden ? "Windows Görev Çubuğunu Göster" : "Windows Görev Çubuğunu Gizle",
-                OnClick = () =>
-                {
-                    TaskbarGuard.ToggleTaskbar();
-                    BroadcastSystemIfChanged(force: true);
-                },
-            },
-            new()
-            {
-                Label = "Ekranı Kilitle",
-                Badge = "Win+L",
-                IsSeparatorBefore = true,
-                OnClick = () => Win32Native.LockWorkStation(),
-            },
-            new()
-            {
-                Label = "Uyku Modu",
-                OnClick = () => Win32Native.SetSuspendState(false, false, false),
-            },
-            new()
-            {
-                Label = "Sertach UI'den Çık",
-                Badge = "Ctrl+Alt+Shift+R",
-                IsDanger = true,
-                IsSeparatorBefore = true,
-                OnClick = _requestShutdown,
-            },
-        };
-
-        FlyoutMenu.OpenMenu("Sertach UI", "Windows", actions, x, topY, isDark, openBelow: true, alignLeft: true);
-    }
-
-    private void OpenActiveAppMenu(double x, double topY, bool isDark)
-    {
-        var active = WindowTracker.CurrentActiveApp;
-        if (!active.HasActiveWindow)
-        {
-            var desktopActions = new List<FlyoutMenuAction>
-            {
-                new() { Label = "Dosya Gezgini'ni Aç", OnClick = () => LaunchShellUri("explorer.exe") },
-                new() { Label = "Masaüstü Ayarları", OnClick = () => LaunchShellUri("ms-settings:personalization") },
-                new() { Label = "Pencereleri Yenile", OnClick = () => WindowTracker.RefreshNow() },
-            };
-            FlyoutMenu.OpenMenu("Masaüstü", null, desktopActions, x, topY, isDark, openBelow: true, alignLeft: true);
-            return;
+                _tooltipHud?.HideImmediate();
+                GetDockPreview().ShowRunningAppPreviews(!string.IsNullOrWhiteSpace(appName) ? appName : label, windows, screenAnchorDipX, edgeY, isDarkPopup, placeBelow: placeBelow);
+                return;
+            }
         }
 
-        var actions = new List<FlyoutMenuAction>
-        {
-            new()
-            {
-                Label = active.IsTopmost ? "Her Zaman Üstte: Açık" : "Her Zaman Üstte Tut",
-                Badge = active.IsTopmost ? "✓" : null,
-                OnClick = () => WindowTracker.ToggleActiveWindowTopmost(),
-            },
-            new()
-            {
-                Label = "Pencereyi Küçült",
-                OnClick = () => WindowTracker.SnapActiveWindow("minimize"),
-            },
-            new()
-            {
-                Label = "Dosya Konumunu Aç",
-                OnClick = () => WindowTracker.OpenActiveAppFolder(),
-            },
-            new()
-            {
-                Label = "Uygulamayı Kapat",
-                IsDanger = true,
-                IsSeparatorBefore = true,
-                OnClick = () => WindowTracker.SnapActiveWindow("close"),
-            },
-        };
-
-        FlyoutMenu.OpenMenu(active.Name, "Aktif", actions, x, topY, isDark, openBelow: true, alignLeft: true);
+        _dockPreview?.HideImmediate();
+        if (!string.IsNullOrWhiteSpace(label))
+            GetTooltipHud().ShowAppTooltip(label, screenAnchorDipX, edgeY, isDarkPopup, placeBelow: placeBelow);
     }
 
-    private void OpenWindowMenu(double x, double topY, bool isDark)
+    public void HideBarTooltip()
     {
-        var active = WindowTracker.CurrentActiveApp;
-        var actions = new List<FlyoutMenuAction>
-        {
-            new() { Label = "Sola Yasla", Badge = "Sol 1/2", OnClick = () => WindowTracker.SnapActiveWindow("left") },
-            new() { Label = "Sağa Yasla", Badge = "Sağ 1/2", OnClick = () => WindowTracker.SnapActiveWindow("right") },
-            new()
-            {
-                Label = active.IsMaximized ? "Önceki Boyuta Dön" : "Ekranı Kapla",
-                OnClick = () => WindowTracker.SnapActiveWindow("maximize"),
-            },
-            new() { Label = "Ekranda Ortala", OnClick = () => WindowTracker.SnapActiveWindow("center") },
-            new()
-            {
-                Label = "Pencereyi Küçült",
-                IsSeparatorBefore = true,
-                OnClick = () => WindowTracker.SnapActiveWindow("minimize"),
-            },
-            new()
-            {
-                Label = "Pencereyi Kapat",
-                IsDanger = true,
-                OnClick = () => WindowTracker.SnapActiveWindow("close"),
-            },
-        };
-
-        FlyoutMenu.OpenMenu("Pencere Düzeni", active.HasActiveWindow ? active.Name : null, actions, x, topY, isDark, openBelow: true, alignLeft: true);
+        _tooltipHud?.RequestDelayedHide();
+        _dockPreview?.RequestDelayedHide();
     }
 
-    private void OpenDesktopMenu(double x, double topY, bool isDark)
+    public void ShowBarVolumeHud(int volume, bool muted, double screenAnchorDipX, bool fromStatusBar)
     {
-        var actions = new List<FlyoutMenuAction>
-        {
-            new() { Label = "Dosya Gezgini", Badge = "Win+E", OnClick = () => LaunchShellUri("explorer.exe") },
-            new() { Label = "Masaüstünü Göster", Badge = "Win+D", OnClick = () => Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_D) },
-            new() { Label = "Sanal Masaüstleri", Badge = "Win+Tab", OnClick = () => Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_TAB) },
-            new()
-            {
-                Label = "Açık Pencereleri Yenile",
-                IsSeparatorBefore = true,
-                OnClick = () => WindowTracker.RefreshNow(),
-            },
-        };
-
-        FlyoutMenu.OpenMenu("Masaüstü", null, actions, x, topY, isDark, openBelow: true, alignLeft: true);
+        bool inverted = PinnedStore.Settings.InvertedLayout;
+        bool isDarkPopup = ResolvePopupDarkTheme(fromStatusBar);
+        bool placeBelow = fromStatusBar ? !inverted : inverted;
+        double edgeY = fromStatusBar ? GetTopBarBottomDip() : GetBottomBarTopDip();
+        _dockPreview?.HideImmediate();
+        GetTooltipHud().ShowVolumeHud(volume, muted, screenAnchorDipX, edgeY, isDarkPopup, placeBelow: placeBelow);
     }
 
-    private void OpenToolsMenu(double x, double topY, bool isDark)
+    public void OpenStatusFlyoutFromBar(StatusFlyoutMode mode, double? screenAnchorDipX, bool fromStatusBar) =>
+        OpenStatusFlyout(mode, screenAnchorDipX, fromStatusBar);
+
+    public void TriggerScreenshotFromBar()
     {
-        var actions = new List<FlyoutMenuAction>
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
+        _dispatcher.InvokeAsync(async () =>
         {
-            new() { Label = "Ekran Alıntısı", Badge = "Win+Shift+S", OnClick = () => Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_LSHIFT, Win32Native.VK_S) },
-            new() { Label = "Pano Geçmişi", Badge = "Win+V", OnClick = () => Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_V) },
-            new() { Label = "Ekran Yansıtma", Badge = "Win+P", OnClick = () => Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_P) },
-            new()
-            {
-                Label = "Terminal Aç",
-                IsSeparatorBefore = true,
-                OnClick = () => LaunchShellUri("wt.exe"),
-            },
-            new() { Label = "Hızlı Ayarlar", Badge = "Panel", OnClick = () => OpenStatusFlyout(StatusFlyoutMode.ControlCenter, null, fromStatusBar: true) },
-        };
-
-        FlyoutMenu.OpenMenu("Araçlar", null, actions, x, topY, isDark, openBelow: true, alignLeft: true);
+            await Task.Delay(65);
+            Win32Native.SendKeyCombo(Win32Native.VK_LWIN, Win32Native.VK_LSHIFT, Win32Native.VK_S);
+        });
     }
 
-    private void OpenDockContextMenu(string appId, double anchorDipX)
+    public void TriggerStartMenuFromBar()
+    {
+        _statusFlyout?.CloseFlyout();
+        OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.StartMenu);
+    }
+
+    public void TriggerWindowsSearchFromBar() => OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.Search);
+
+    public void AdjustVolumeFromBar(int volume)
+    {
+        SystemStatus.SetVolume(volume);
+        BroadcastSystemIfChanged(force: true);
+    }
+
+    public void ToggleMuteFromBar()
+    {
+        SystemStatus.ToggleMute();
+        BroadcastSystemIfChanged(force: true);
+    }
+
+    public void OpenDockAppMenu(string appId, double screenAnchorDipX)
     {
         var app = WindowTracker.FindApp(appId);
         if (app == null) return;
 
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _statusFlyout?.CloseFlyout();
         bool isDark = ResolvePopupDarkTheme(fromTop: false);
         var actions = new List<FlyoutMenuAction>
         {
@@ -1732,105 +853,32 @@ internal sealed class ShellController : IDisposable
         }
 
         bool dockAtTop = PinnedStore.Settings.InvertedLayout;
-        FlyoutMenu.OpenMenu(app.Name, null, actions, anchorDipX, GetBottomBarTopDip(), isDark, openBelow: dockAtTop, alignLeft: false);
+        GetFlyoutMenu().OpenMenu(app.Name, null, actions, screenAnchorDipX, GetBottomBarTopDip(), isDark, openBelow: dockAtTop, alignLeft: false);
     }
 
-    public void OpenShellQuickMenu(double anchorDipX, bool fromTop = true)
+    private void OpenStatusFlyout(StatusFlyoutMode mode, double? anchorCenterDipX, bool fromStatusBar)
+    {
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+
+        bool inverted = PinnedStore.Settings.InvertedLayout;
+        bool openBelow = fromStatusBar ? !inverted : inverted;
+        double edgeY = fromStatusBar ? GetTopBarBottomDip() : GetBottomBarTopDip();
+        bool isDark = ResolvePopupDarkTheme(fromStatusBar);
+        GetStatusFlyout().ToggleOrOpen(mode, anchorCenterDipX, edgeY, isDark, openBelow);
+    }
+
+    private void OpenNativeWindowsFlyout(NativeWindowsFlyoutKind kind)
     {
         TooltipHud.HideImmediate();
         DockPreview.HideImmediate();
+        FlyoutMenu.Hide();
         StatusFlyout.CloseFlyout();
-        bool isDark = ResolvePopupDarkTheme(fromTop);
-        bool inverted = PinnedStore.Settings.InvertedLayout;
 
-        var actions = new List<FlyoutMenuAction>
-        {
-            new()
-            {
-                Label = Loc.T("menu.sertachUISettings"),
-                Badge = Loc.T("common.window"),
-                OnClick = () => OpenSettingsWindow(0),
-            },
-            new()
-            {
-                Label = Loc.T("menu.layoutMode"),
-                Badge = inverted ? Loc.T("menu.layoutInvertedBadge") : Loc.T("menu.layoutStandardBadge"),
-                IsSeparatorBefore = true,
-                OnClick = ToggleInvertedLayout,
-            },
-            new()
-            {
-                Label = Loc.T("menu.iconStyle"),
-                Badge = GetIconStyleDisplayName(),
-                OnClick = CycleIconStyle,
-            },
-            new()
-            {
-                Label = Loc.T("menu.background"),
-                Badge = GetThemeDisplayName(),
-                OnClick = CycleThemeMode,
-            },
-            new()
-            {
-                Label = Loc.T("menu.dockBehavior"),
-                Badge = GetDockModeDisplayName(),
-                OnClick = CycleDockMode,
-            },
-            new()
-            {
-                Label = Loc.T("menu.desktopWidgets"),
-                Badge = PinnedStore.Settings.ShowDesktopWidgets ? Loc.T("common.on") : Loc.T("common.hidden"),
-                IsSeparatorBefore = true,
-                OnClick = () =>
-                {
-                    SetShowDesktopWidgets(!PinnedStore.Settings.ShowDesktopWidgets);
-                },
-            },
-            new()
-            {
-                Label = Loc.T("widgetLib.modalTitle"),
-                OnClick = OpenWidgetGallery,
-            },
-            new()
-            {
-                Label = Loc.T("menu.desktopIcons"),
-                Badge = PinnedStore.Settings.ShowDesktopIcons ? Loc.T("common.on") : Loc.T("common.hidden"),
-                OnClick = () =>
-                {
-                    SetShowDesktopIcons(!PinnedStore.Settings.ShowDesktopIcons);
-                },
-            },
-            new()
-            {
-                Label = TaskbarGuard.IsTaskbarHidden
-                    ? Loc.T("menu.showWindowsTaskbar")
-                    : Loc.T("menu.hideWindowsTaskbar"),
-                IsSeparatorBefore = true,
-                OnClick = () =>
-                {
-                    TaskbarGuard.ToggleTaskbar();
-                    BroadcastSystemIfChanged(force: true);
-                },
-            },
-            new()
-            {
-                Label = Loc.T("menu.refreshWindows"),
-                OnClick = () => WindowTracker.RefreshNow(),
-            },
-            new()
-            {
-                Label = Loc.T("menu.exitSertachUI"),
-                Badge = "Ctrl+Alt+Shift+R",
-                IsDanger = true,
-                IsSeparatorBefore = true,
-                OnClick = _requestShutdown,
-            },
-        };
-
-        bool openBelow = fromTop ? !inverted : inverted;
-        double edgeY = fromTop ? GetTopBarBottomDip() : GetBottomBarTopDip();
-        FlyoutMenu.OpenMenu("Sertach UI", Loc.T("common.active"), actions, anchorDipX, edgeY, isDark, openBelow: openBelow, alignLeft: false);
-        if (fromTop) KeepStatusBarOnTop();
+        var statusRc = _topBoundsProvider?.Invoke() ?? default;
+        var dockRc = _bottomBoundsProvider?.Invoke() ?? default;
+        NativeFlyouts.OpenAndPosition(kind, PinnedStore.Settings.InvertedLayout, MediaSession.Current.HasMedia, statusRc, dockRc);
     }
 
     public void OpenSettingsWindow(int initialTabIndex = 0)
@@ -1843,22 +891,22 @@ internal sealed class ShellController : IDisposable
         if (_settingsWindow != null)
         {
             _settingsWindow.SelectTab(initialTabIndex);
-            if (_settingsWindow.WindowState == WindowState.Minimized)
-            {
-                _settingsWindow.WindowState = WindowState.Normal;
-            }
+            if (_settingsWindow.WindowState == WindowState.Minimized) _settingsWindow.WindowState = WindowState.Normal;
             _settingsWindow.Activate();
             return;
         }
 
         _settingsWindow = new SettingsWindow(this, initialTabIndex);
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Closed += (_, _) =>
+        {
+            _settingsWindow = null;
+            TrimHostWorkingSet();
+        };
         _settingsWindow.Show();
         _settingsWindow.Activate();
     }
 
     public void RequestShutdown() => _requestShutdown();
-
     public void RestartApplication() => _requestRestart();
 
     public void RestoreWindowsShellElements()
@@ -1883,7 +931,7 @@ internal sealed class ShellController : IDisposable
         DesktopItems.RefreshNow(clearIconCache: true);
         WindowTracker.RefreshNow();
         SampleLuminanceNow();
-        _desktopPost?.Invoke("{\"type\":\"desktop:refreshPulse\"}");
+        NativeDesktopRefreshPulseRequested?.Invoke();
     }
 
     public void SetInvertedLayout(bool nextInverted)
@@ -1891,18 +939,13 @@ internal sealed class ShellController : IDisposable
         if (PinnedStore.Settings.InvertedLayout == nextInverted) return;
         PinnedStore.Settings.InvertedLayout = nextInverted;
 
-        // Rigid-shift saved widget coordinates by the 64px Dock zone height so widgets keep their exact arrangement without colliding
         if (PinnedStore.Settings.WidgetPositions is { Count: > 0 } savedWidgets)
         {
             double deltaY = nextInverted ? 64.0 : -64.0;
-            foreach (var pos in savedWidgets.Values)
-            {
-                pos.Y = Math.Round(pos.Y + deltaY);
-            }
+            foreach (var pos in savedWidgets.Values) pos.Y = Math.Round(pos.Y + deltaY);
         }
 
         PinnedStore.SaveSettings();
-
         TooltipHud.HideImmediate();
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
@@ -1918,6 +961,7 @@ internal sealed class ShellController : IDisposable
 
         foreach (var refresh in _surfaceRefreshers) refresh();
         TickIntelliHide(forceOverlapRefresh: true);
+        WorkAreaGuard.ClampAllVisibleWindows();
         SampleLuminanceNow();
         BroadcastUiState();
     }
@@ -1948,6 +992,7 @@ internal sealed class ShellController : IDisposable
         bool reserveBottom = string.Equals(PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
         _setBottomDockAppBarReserve?.Invoke(reserveBottom);
         TickIntelliHide(forceOverlapRefresh: true);
+        WorkAreaGuard.ClampAllVisibleWindows();
         BroadcastUiState();
     }
 
@@ -1981,6 +1026,19 @@ internal sealed class ShellController : IDisposable
         PinnedStore.SaveSettings();
         BroadcastUiState();
     }
+
+    public void MoveWidget(string widgetId, double x, double y)
+    {
+        PinnedStore.Settings.WidgetPositions ??= new();
+        PinnedStore.Settings.WidgetPositions[widgetId] = new WidgetPositionDto
+        {
+            X = Math.Round(x),
+            Y = Math.Round(y),
+        };
+        PinnedStore.SaveSettings();
+    }
+
+    public void HideWidget(string widgetId) => HideIndividualWidget(widgetId);
 
     public void ResetWidgetPositions()
     {
@@ -2049,12 +1107,8 @@ internal sealed class ShellController : IDisposable
         PinnedStore.Settings.WidgetPhotoPaths = new List<string>();
         PinnedStore.SaveSettings();
         _photoLoadGeneration++;
-        _cachedWidgetPhotoDataUrls = new List<string>();
-        _desktopPost?.Invoke(SerializePatch(new SertachUIStateDto
-        {
-            Settings = PinnedStore.Settings,
-            WidgetPhotoDataUrls = _cachedWidgetPhotoDataUrls,
-        }));
+        _cachedWidgetPhotos = new List<BitmapSource>();
+        NativeDesktopPhotosChanged?.Invoke();
         if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
 
@@ -2062,17 +1116,14 @@ internal sealed class ShellController : IDisposable
     {
         int gen = ++_photoLoadGeneration;
         var paths = PinnedStore.Settings.WidgetPhotoPaths?.ToList() ?? new List<string>();
-        var urls = await Task.Run(() => WidgetPhotoService.BuildDataUrls(paths));
+        var bitmaps = await Task.Run(() => WidgetPhotoService.BuildBitmaps(paths));
         if (_disposed || gen != _photoLoadGeneration) return;
 
         await _dispatcher.InvokeAsync(() =>
         {
             if (_disposed || gen != _photoLoadGeneration) return;
-            _cachedWidgetPhotoDataUrls = urls;
-            _desktopPost?.Invoke(SerializePatch(new SertachUIStateDto
-            {
-                WidgetPhotoDataUrls = _cachedWidgetPhotoDataUrls,
-            }));
+            _cachedWidgetPhotos = bitmaps;
+            NativeDesktopPhotosChanged?.Invoke();
         });
     }
 
@@ -2094,9 +1145,7 @@ internal sealed class ShellController : IDisposable
     {
         PinnedStore.Settings.ActiveWidgets ??= new List<string>(DefaultStarterWidgets);
         if (!PinnedStore.Settings.ActiveWidgets.Contains(widgetId, StringComparer.OrdinalIgnoreCase))
-        {
             PinnedStore.Settings.ActiveWidgets.Add(widgetId);
-        }
     }
 
     public void OpenWidgetGallery()
@@ -2107,7 +1156,7 @@ internal sealed class ShellController : IDisposable
             PinnedStore.SaveSettings();
             BroadcastUiState();
         }
-        _desktopPost?.Invoke("{\"type\":\"widget:openGallery\"}");
+        NativeOpenWidgetGalleryRequested?.Invoke();
     }
 
     public void ToggleWidgetActive(string widgetId)
@@ -2134,14 +1183,10 @@ internal sealed class ShellController : IDisposable
         if (added)
         {
             if (string.Equals(widgetId, "now-playing", StringComparison.OrdinalIgnoreCase))
-            {
-                _desktopPost?.Invoke(SerializePatch(new SertachUIStateDto { Media = MediaSession.Current }));
-            }
+                NativeDesktopMediaChanged?.Invoke();
             else if (string.Equals(widgetId, "network-speed", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(widgetId, "storage", StringComparison.OrdinalIgnoreCase))
-            {
                 BroadcastSystemIfChanged(force: true);
-            }
         }
         if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
@@ -2150,10 +1195,7 @@ internal sealed class ShellController : IDisposable
     {
         UpdateWidgetSettings(s =>
         {
-            if (s.ActiveWidgets != null)
-            {
-                s.ActiveWidgets.RemoveAll(w => string.Equals(w, widgetId, StringComparison.OrdinalIgnoreCase));
-            }
+            s.ActiveWidgets?.RemoveAll(w => string.Equals(w, widgetId, StringComparison.OrdinalIgnoreCase));
             switch (widgetId)
             {
                 case "calendar": s.ShowCalendarWidget = false; break;
@@ -2168,50 +1210,21 @@ internal sealed class ShellController : IDisposable
         if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
 
-    private static TimerStateDto BuildTimerDto(TimerActivitySnapshot snap) => new()
-    {
-        IsActive = snap.IsActive,
-        IsPaused = snap.IsPaused,
-        IsFinished = snap.IsFinished,
-        TotalSeconds = snap.TotalSeconds,
-        RemainingSeconds = snap.RemainingSeconds,
-        Label = snap.Label,
-    };
-
-    private void BroadcastDesktopTimerIfChanged(TimerActivitySnapshot snap)
-    {
-        if (_disposed || _desktopPost == null) return;
-        int sec = (int)Math.Ceiling(Math.Max(0, snap.RemainingSeconds));
-        string fp = $"{snap.IsActive}|{snap.IsPaused}|{snap.IsFinished}|{sec}|{snap.TotalSeconds:0.#}|{snap.Label}";
-        if (string.Equals(fp, _lastDesktopTimerFingerprint, StringComparison.Ordinal)) return;
-        _lastDesktopTimerFingerprint = fp;
-        _desktopPost(SerializePatch(new SertachUIStateDto { Timer = BuildTimerDto(snap) }));
-    }
-
     public void UpdateIslandHudSettings(Action<ShellSettingsDto> mutate)
     {
         mutate(PinnedStore.Settings);
         PinnedStore.SaveSettings();
         IslandEvents.UpdateSettings(PinnedStore.Settings);
-        if (!PinnedStore.Settings.IslandHudEnabled)
-        {
-            DynamicIsland.DismissHud();
-        }
+        if (!PinnedStore.Settings.IslandHudEnabled) DynamicIsland.DismissHud();
         DownloadTracker.SetEnabled(PinnedStore.Settings.IslandLiveDownloads);
-        if (!PinnedStore.Settings.IslandLiveTimer && IslandTimer.Current.IsActive)
-        {
-            IslandTimer.Cancel();
-        }
+        if (!PinnedStore.Settings.IslandLiveTimer && IslandTimer.Current.IsActive) IslandTimer.Cancel();
         BroadcastUiState();
     }
 
     public void SetTargetMonitor(string deviceName)
     {
         string normalized = string.IsNullOrWhiteSpace(deviceName) ? MonitorService.PrimaryDeviceToken : deviceName.Trim();
-        if (string.Equals(PinnedStore.Settings.TargetMonitorDevice, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
+        if (string.Equals(PinnedStore.Settings.TargetMonitorDevice, normalized, StringComparison.OrdinalIgnoreCase)) return;
         PinnedStore.Settings.TargetMonitorDevice = normalized;
         PinnedStore.SaveSettings();
         Monitors.SetPreferredDevice(normalized);
@@ -2221,7 +1234,6 @@ internal sealed class ShellController : IDisposable
     private void HandleDisplayConfigurationChanged()
     {
         if (_disposed) return;
-
         TooltipHud.HideImmediate();
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
@@ -2234,13 +1246,10 @@ internal sealed class ShellController : IDisposable
         EnsureDynamicIslandAboveStatusBar();
 
         TickIntelliHide(forceOverlapRefresh: true);
+        WorkAreaGuard.ClampAllVisibleWindows();
         SampleLuminanceNow();
         BroadcastUiState();
-
-        if (_settingsWindow is { IsVisible: true })
-        {
-            _settingsWindow.RefreshView();
-        }
+        if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
 
     public void SetLanguage(string languageSetting)
@@ -2248,7 +1257,6 @@ internal sealed class ShellController : IDisposable
         string normalized = string.IsNullOrWhiteSpace(languageSetting) ? "auto" : languageSetting.Trim();
         PinnedStore.Settings.Language = normalized;
         PinnedStore.SaveSettings();
-
         Loc.SetLanguage(normalized);
         ApplyLanguageRefresh();
     }
@@ -2262,120 +1270,69 @@ internal sealed class ShellController : IDisposable
 
     private void ApplyLanguageRefresh()
     {
-        StatusFlyout.InvalidateLocalizedCaches();
+        _statusFlyout?.InvalidateLocalizedCaches();
         SystemStatus.InvalidateLocalizedCache();
         WindowTracker.RefreshNow();
         DesktopItems.RefreshNow();
-        BroadcastLocaleAndState();
+        BroadcastUiState();
         BroadcastSystemIfChanged(force: true);
     }
-
-    private void BroadcastLocaleAndState()
-    {
-        if (_disposed) return;
-        var bundle = Loc.GetUiBundle();
-        string json = SerializePatch(new SertachUIStateDto
-        {
-            Settings = PinnedStore.Settings,
-            Locale = bundle,
-        });
-        _topBarPost?.Invoke(json);
-        _dockPost?.Invoke(json);
-        _desktopPost?.Invoke(json);
-    }
-
-    private void CycleIconStyle()
-    {
-        string next = PinnedStore.Settings.IconStyle switch
-        {
-            "light-tile" => "dark-tile",
-            "dark-tile" => "original",
-            _ => "light-tile",
-        };
-        SetIconStyle(next);
-    }
-
-    private void CycleThemeMode()
-    {
-        string next = PinnedStore.Settings.Theme switch
-        {
-            "adaptive" => "scrim",
-            "scrim" => "dark",
-            "dark" => "light",
-            _ => "adaptive",
-        };
-        SetThemeMode(next);
-    }
-
-    private void CycleDockMode()
-    {
-        string next = PinnedStore.Settings.DockMode switch
-        {
-            "intellihide" => "autohide",
-            "autohide" => "always",
-            _ => "intellihide",
-        };
-        SetDockMode(next);
-    }
-
-    private string GetDockModeDisplayName() => PinnedStore.Settings.DockMode switch
-    {
-        "autohide" => Loc.T("menu.dockAutoHide"),
-        "always" => Loc.T("menu.dockAlways"),
-        _ => Loc.T("menu.dockIntelliHide"),
-    };
-
-    private string GetThemeDisplayName() => PinnedStore.Settings.Theme switch
-    {
-        "scrim" => Loc.T("menu.themeScrim"),
-        "dark" => Loc.T("menu.themeDark"),
-        "light" => Loc.T("menu.themeLight"),
-        _ => Loc.T("menu.themeAdaptive"),
-    };
-
-    private string GetIconStyleDisplayName() => PinnedStore.Settings.IconStyle switch
-    {
-        "dark-tile" => Loc.T("menu.iconDarkTile"),
-        "original" => Loc.T("menu.iconOriginal"),
-        _ => Loc.T("menu.iconLightTile"),
-    };
 
     private bool ResolvePopupDarkTheme(bool fromTop)
     {
         _ = fromTop;
         if (PinnedStore.Settings.Theme == "light") return false;
-        // Follow Windows 11 system flyout theme (Wi-Fi / Search panel)
         return !SystemStatusService.ReadSystemUsesLightTheme();
     }
 
     private double GetTopBarBottomDip() =>
         _topBarBottomDipProvider?.Invoke() ?? (Monitors.ResolveTargetMonitor().DipTop + AppBarManager.TopBarDipHeight);
 
-    private double GetStatusBarLeftDip() =>
-        _topBarLeftDipProvider?.Invoke() ?? Monitors.ResolveTargetMonitor().DipLeft;
-
     private double GetBottomBarTopDip() =>
         _bottomBarTopDipProvider?.Invoke() ?? (Monitors.ResolveTargetMonitor().DipBottom - AppBarManager.BottomBarDipHeight);
 
-    private double GetDockLeftDip() => _dockLeftDipProvider?.Invoke() ?? Monitors.ResolveTargetMonitor().DipLeft;
-
     private static void LaunchShellUri(string target)
     {
-        try
+        try { Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true }); }
+        catch { }
+    }
+
+    private (MonitorInfo Monitor, int ReservedTop, int ReservedBottom) GetReservedWorkAreaBounds()
+    {
+        var mon = Monitors.ResolveTargetMonitor();
+        bool inverted = PinnedStore.Settings.InvertedLayout;
+        bool dockAlways = string.Equals(PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
+
+        Win32Native.RECT topRc = _topBoundsProvider?.Invoke() ?? default;
+        Win32Native.RECT botRc = _bottomBoundsProvider?.Invoke() ?? default;
+
+        if (!inverted)
         {
-            Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+            int barBottom = topRc.Bottom > mon.Bounds.Top
+                ? topRc.Bottom
+                : mon.Bounds.Top + (int)Math.Round(AppBarManager.TopBarDipHeight * mon.DpiScaleY);
+            int reservedTop = Math.Max(mon.WorkingArea.Top, barBottom);
+            int reservedBottom = dockAlways && botRc.Top > mon.Bounds.Top ? botRc.Top : mon.Bounds.Bottom;
+            return (mon, reservedTop, reservedBottom);
         }
-        catch
+        else
         {
-            // Ignore launch failures
+            int reservedTop = dockAlways && botRc.Bottom > mon.Bounds.Top ? botRc.Bottom : mon.Bounds.Top;
+            int reservedBottom = topRc.Top > mon.Bounds.Top ? topRc.Top : mon.Bounds.Bottom;
+            return (mon, reservedTop, reservedBottom);
         }
     }
 
-    public static string? LocateUiDistFolder()
+    private static void TrimHostWorkingSet()
     {
-        return File.Exists(Path.Combine(AppAssetService.UiDirectory, "index.html"))
-            ? AppAssetService.UiDirectory
-            : null;
+        try
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
+            using var proc = Process.GetCurrentProcess();
+            Win32Native.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
     }
 
     public void Dispose()
@@ -2387,13 +1344,13 @@ internal sealed class ShellController : IDisposable
         _luminanceTimer.Stop();
         _intelliHideTimer.Stop();
         _dockHwndHideDelayTimer.Stop();
-        _dockDragTimer.Stop();
+        _startupTrimTimer.Stop();
         TopLuminance.Dispose();
         BottomLuminance.Dispose();
-        TooltipHud.Close();
-        DockPreview.Close();
-        FlyoutMenu.Close();
-        StatusFlyout.Close();
+        _tooltipHud?.Close();
+        _dockPreview?.Close();
+        _flyoutMenu?.Close();
+        _statusFlyout?.Close();
         _settingsWindow?.Close();
         _settingsWindow = null;
         NativeFlyouts.Dispose();
@@ -2405,8 +1362,10 @@ internal sealed class ShellController : IDisposable
         IslandEvents.Dispose();
         DownloadTracker.Dispose();
         IslandTimer.Dispose();
+        Weather.Dispose();
         SystemStatus.Dispose();
         DesktopGuard.Dispose();
+        WorkAreaGuard.Dispose();
         TaskbarGuard.Dispose();
         Monitors.Dispose();
     }

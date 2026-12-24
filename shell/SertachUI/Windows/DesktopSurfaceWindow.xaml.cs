@@ -2,36 +2,60 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
-using System.Windows.Forms;
+using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using SertachUI.Native;
 using SertachUI.Services;
-using Microsoft.Web.WebView2.Core;
+using SertachUI.Widgets;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using Colors = System.Windows.Media.Colors;
+using DataFormats = System.Windows.DataFormats;
+using DataObject = System.Windows.DataObject;
+using DragDropEffects = System.Windows.DragDropEffects;
+using DragEventArgs = System.Windows.DragEventArgs;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using MouseButtonEventArgs = System.Windows.Input.MouseButtonEventArgs;
+using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Point = System.Windows.Point;
 
 namespace SertachUI.Windows;
 
 /// <summary>
-/// Full-desktop transparent surface hosting macOS-style desktop icons (right) and widgets (top-left).
-/// Uses GWLP_HWNDPARENT = Progman + WM_WINDOWPOSCHANGING(HWND_BOTTOM) so it ALWAYS stays strictly
-/// behind all normal application windows while surviving Win+D (Show Desktop).
+/// Pure native WPF full-desktop transparent surface hosting desktop icons (right), all 24 widgets (top-left),
+/// rubber-band selection, native Shell right-click menus, and outbound/inbound Windows OLE drag-and-drop.
+/// Uses GWLP_HWNDPARENT = Progman + WM_WINDOWPOSCHANGING(HWND_BOTTOM) so it ALWAYS stays behind normal
+/// application windows while surviving Win+D. Zero WebView2 / Chromium overhead.
 /// </summary>
 public partial class DesktopSurfaceWindow : Window
 {
     private readonly ShellController _controller;
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly DispatcherTimer _outboundDragTimer;
+    private readonly DispatcherTimer _widgetClockTimer;
+    private readonly DesktopContextMenuHost _contextMenuHost;
+
     private IntPtr _hwnd;
-    private bool _webViewReady;
     private bool _disposed;
+    private bool _fullscreenPaused;
     private bool _isRunningNativeOleDrag;
     private string[]? _activeDragPaths;
+    private WidgetGalleryWindow? _galleryWindow;
+
+    // Marquee rubber-band selection
+    private bool _marqueeActive;
+    private Point _marqueeStart;
+    private Border? _marqueeBox;
+    private Border? _externalDropHighlight;
 
     internal DesktopSurfaceWindow(ShellController controller)
     {
         InitializeComponent();
         _controller = controller;
+        _contextMenuHost = new DesktopContextMenuHost(controller, this);
 
         var mon = MonitorService.GetTargetMonitor();
         Left = mon.DipLeft;
@@ -45,120 +69,120 @@ public partial class DesktopSurfaceWindow : Window
         };
         _outboundDragTimer.Tick += OnOutboundDragTick;
 
+        _widgetClockTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _widgetClockTimer.Tick += OnWidgetClockTick;
+
+        InitOverlayElements();
+        WireSurfaceEvents();
+        WireControllerEvents();
+
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
-        Closing += (_, _) =>
+        SizeChanged += (_, _) =>
         {
-            _disposed = true;
-            _outboundDragTimer.Stop();
+            if (!_disposed)
+            {
+                RebuildWidgetsLayout();
+                RebuildIconsLayout();
+            }
         };
+        Closing += (_, _) => Cleanup();
+    }
+
+    private void InitOverlayElements()
+    {
+        _marqueeBox = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = WidgetVisualHelper.SolidAlpha(46, 14, 165, 233),
+            BorderBrush = WidgetVisualHelper.SolidAlpha(205, 56, 189, 248),
+            BorderThickness = new Thickness(1),
+            Visibility = Visibility.Collapsed,
+        };
+        OverlayCanvas.Children.Add(_marqueeBox);
+
+        _externalDropHighlight = new Border
+        {
+            Width = WidgetLayoutEngine.DesktopCellW,
+            Height = WidgetLayoutEngine.DesktopCellH,
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(2),
+            Visibility = Visibility.Collapsed,
+        };
+        OverlayCanvas.Children.Add(_externalDropHighlight);
+    }
+
+    private void WireSurfaceEvents()
+    {
+        RootSurface.MouseLeftButtonDown += OnSurfaceMouseLeftButtonDown;
+        RootSurface.MouseMove += OnSurfaceMouseMove;
+        RootSurface.MouseLeftButtonUp += OnSurfaceMouseLeftButtonUp;
+        RootSurface.MouseRightButtonUp += OnSurfaceMouseRightButtonUp;
+
+        RootSurface.DragEnter += OnExternalDragOver;
+        RootSurface.DragOver += OnExternalDragOver;
+        RootSurface.DragLeave += (_, _) => _externalDropHighlight!.Visibility = Visibility.Collapsed;
+        RootSurface.Drop += OnExternalDrop;
+
+        PreviewKeyDown += OnDesktopKeyDown;
+    }
+
+    private void WireControllerEvents()
+    {
+        _controller.NativeDesktopStateChanged += OnControllerStateChanged;
+        _controller.NativeDesktopItemsChanged += OnControllerItemsChanged;
+        _controller.NativeDesktopSystemChanged += OnControllerSystemChanged;
+        _controller.NativeDesktopMediaChanged += OnControllerMediaChanged;
+        _controller.NativeDesktopTimerChanged += OnControllerTimerChanged;
+        _controller.NativeDesktopPhotosChanged += OnControllerPhotosChanged;
+        _controller.NativeDesktopRenameRequested += OnControllerRenameRequested;
+        _controller.NativeDesktopRefreshPulseRequested += TriggerRefreshPulse;
+        _controller.NativeOpenWidgetGalleryRequested += OpenWidgetGalleryWindow;
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
-        ShellLogger.Info($"DesktopSurfaceWindow SourceInitialized hwnd=0x{_hwnd.ToInt64():X}");
+        ShellLogger.Info($"DesktopSurfaceWindow (Native WPF) SourceInitialized hwnd=0x{_hwnd.ToInt64():X}");
 
-        // Hide from Alt+Tab
         long ex = Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
         Win32Native.SetWindowLongPtr(
             _hwnd,
             Win32Native.GWL_EXSTYLE,
             new IntPtr(ex | Win32Native.WS_EX_TOOLWINDOW));
 
-        // Pure 100% transparent DWM frame so the real Windows wallpaper shines through crystal-clear
+        // Pure 100% transparent DWM frame — hardware rendering preserved
         Win32Native.SetTransparentSurface(_hwnd, acrylic: false, 0);
+        var src = HwndSource.FromHwnd(_hwnd);
+        if (src?.CompositionTarget != null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
 
-        // Set Progman as Win32 owner so Win+D never minimizes our desktop surface
+        // Owner = Progman so Win+D never hides our desktop surface
         IntPtr progman = DesktopGuard.FindProgmanWindow();
         if (progman != IntPtr.Zero)
         {
             Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWLP_HWNDPARENT, progman);
         }
 
-        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        src?.AddHook(WndProc);
         PositionToDesktop();
 
         _controller.RegisterDesktopSurface(
-            PostStateJson,
             PositionToDesktop,
             BeginTrackInternalDrag,
             StopTrackInternalDrag,
-            ExecuteNativeOleDrag);
+            ExecuteNativeOleDrag,
+            SetFullscreenPaused);
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            PositionToDesktop();
-            await InitializeWebViewAsync();
-            PositionToDesktop();
-            _controller.SendFullState(ShellSurface.Desktop);
-        }
-        catch (Exception ex)
-        {
-            ShellLogger.Error("DesktopSurfaceWindow OnLoaded failed", ex);
-        }
-    }
-
-    private async Task InitializeWebViewAsync()
-    {
-        WebView.DefaultBackgroundColor = System.Drawing.Color.Transparent;
-        WebView.AllowExternalDrop = true;
-        var env = await NavbarWindow.GetSharedWebViewEnvironmentAsync();
-        await WebView.EnsureCoreWebView2Async(env);
-
-        var core = WebView.CoreWebView2;
-        core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
-        core.Settings.AreDefaultContextMenusEnabled = false;
-        core.Settings.AreDevToolsEnabled = _controller.UseDevServer;
-        core.Settings.IsStatusBarEnabled = false;
-        core.Settings.IsZoomControlEnabled = false;
-        core.Settings.IsGeneralAutofillEnabled = false;
-        core.Settings.IsPasswordAutosaveEnabled = false;
-        core.Settings.IsBuiltInErrorPageEnabled = false;
-
-        core.WebMessageReceived += (_, args) =>
-        {
-            List<string>? droppedPaths = null;
-            if (args.AdditionalObjects is { Count: > 0 } extras)
-            {
-                droppedPaths = new List<string>(extras.Count);
-                foreach (object? obj in extras)
-                {
-                    if (obj is CoreWebView2File file && !string.IsNullOrWhiteSpace(file.Path))
-                    {
-                        droppedPaths.Add(file.Path);
-                    }
-                }
-            }
-            _controller.HandleBridgeMessage(args.WebMessageAsJson, droppedPaths);
-        };
-        core.NavigationCompleted += (_, navArgs) =>
-        {
-            ShellLogger.Info($"DesktopSurface NavigationCompleted success={navArgs.IsSuccess} status={navArgs.WebErrorStatus}");
-            if (navArgs.IsSuccess)
-            {
-                _controller.SendFullState(ShellSurface.Desktop);
-            }
-        };
-
-        string? distPath = ShellController.LocateUiDistFolder();
-        if (!_controller.UseDevServer && distPath != null)
-        {
-            core.SetVirtualHostNameToFolderMapping(
-                "sertachui.local",
-                distPath,
-                CoreWebView2HostResourceAccessKind.Allow);
-            core.Navigate("https://sertachui.local/index.html?mode=desktop");
-        }
-        else
-        {
-            core.Navigate("http://localhost:5173/?mode=desktop");
-        }
-
-        _webViewReady = true;
+        PositionToDesktop();
+        RebuildWidgets();
+        RebuildIconsLayout();
+        UpdateWidgetClockTimerState();
     }
 
     public void PositionToDesktop()
@@ -175,7 +199,6 @@ public partial class DesktopSurfaceWindow : Window
         int physW = mon.Bounds.Width;
         int physH = Math.Max(200, mon.Bounds.Height - barOffset);
 
-        // Move HWND to target monitor first so cross-monitor DPI changes update cleanly
         Win32Native.SetWindowPos(
             _hwnd,
             Win32Native.HWND_BOTTOM,
@@ -198,14 +221,292 @@ public partial class DesktopSurfaceWindow : Window
             physW,
             physH,
             Win32Native.SWP_NOACTIVATE | Win32Native.SWP_SHOWWINDOW);
+
+        RebuildWidgetsLayout();
+        RebuildIconsLayout();
     }
 
-    private void PostStateJson(string json)
+    private void SetFullscreenPaused(bool paused)
     {
-        if (!_webViewReady || _disposed || WebView.CoreWebView2 == null) return;
-        WebView.CoreWebView2.PostWebMessageAsJson(json);
+        _fullscreenPaused = paused;
+        UpdateWidgetClockTimerState();
     }
 
+    private void OnControllerStateChanged()
+    {
+        if (_disposed) return;
+        RebuildWidgets();
+        RebuildIconsLayout();
+        foreach (var entry in _widgetEntries.Values) entry.View.OnLocaleOrSettingsUpdated();
+        UpdateWidgetClockTimerState();
+    }
+
+    private void OnControllerItemsChanged()
+    {
+        if (_disposed) return;
+        RebuildIconsLayout();
+    }
+
+    private void OnControllerSystemChanged()
+    {
+        if (_disposed) return;
+        var sys = _controller.LastSystemStatus;
+        foreach (var entry in _widgetEntries.Values) entry.View.OnSystemUpdated(sys);
+    }
+
+    private void OnControllerMediaChanged()
+    {
+        if (_disposed) return;
+        var media = _controller.MediaSession.Current;
+        var thumb = _controller.MediaSession.CurrentThumbnailPngBytes;
+        var site = _controller.MediaSession.CurrentSiteIconPngBytes;
+        foreach (var entry in _widgetEntries.Values) entry.View.OnMediaUpdated(media, thumb, site);
+    }
+
+    private void OnControllerTimerChanged(TimerActivitySnapshot snap)
+    {
+        if (_disposed) return;
+        foreach (var entry in _widgetEntries.Values) entry.View.OnTimerUpdated(snap);
+    }
+
+    private void OnControllerPhotosChanged()
+    {
+        if (_disposed) return;
+        var photos = _controller.CachedWidgetPhotos;
+        foreach (var entry in _widgetEntries.Values) entry.View.OnPhotosUpdated(photos);
+    }
+
+    private void OnControllerRenameRequested(string path)
+    {
+        if (_disposed) return;
+        var target = _controller.DesktopItems.CurrentItems
+            .FirstOrDefault(i => string.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase));
+        if (target != null)
+        {
+            _selectedIconIds.Clear();
+            _selectedIconIds.Add(target.Id);
+            _renamingIconId = target.Id;
+            RebuildIconsLayout();
+        }
+    }
+
+    private void OpenWidgetGalleryWindow()
+    {
+        if (_disposed) return;
+        if (_galleryWindow != null)
+        {
+            _galleryWindow.Activate();
+            return;
+        }
+        _galleryWindow = new WidgetGalleryWindow(_controller, CanFitWidget);
+        _galleryWindow.Closed += (_, _) => _galleryWindow = null;
+        _galleryWindow.Show();
+        _galleryWindow.Activate();
+    }
+
+    private bool IsContextMenuLightTheme() =>
+        _controller.PinnedStore.Settings.Theme == "light" || SystemStatusService.ReadSystemUsesLightTheme();
+
+    // ─── Empty Desktop Pointer / Marquee / Context Menu ─────────────────────────
+    private void OnSurfaceMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_iconDragActive || _widgetDragActive) return;
+        if (!ReferenceEquals(e.OriginalSource, RootSurface)) return;
+
+        RootSurface.Focus();
+        _contextMenuHost.Close();
+        _renamingIconId = null;
+        _selectedIconIds.Clear();
+        UpdateIconSelectionVisuals();
+
+        if (!_controller.PinnedStore.Settings.ShowDesktopIcons) return;
+        _marqueeActive = true;
+        _marqueeStart = e.GetPosition(RootSurface);
+        RootSurface.CaptureMouse();
+    }
+
+    private void OnSurfaceMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_marqueeActive || _marqueeBox == null) return;
+        var cur = e.GetPosition(RootSurface);
+        double left = Math.Min(_marqueeStart.X, cur.X);
+        double top = Math.Min(_marqueeStart.Y, cur.Y);
+        double w = Math.Abs(cur.X - _marqueeStart.X);
+        double h = Math.Abs(cur.Y - _marqueeStart.Y);
+        if (w < 6 && h < 6) return;
+
+        Canvas.SetLeft(_marqueeBox, left);
+        Canvas.SetTop(_marqueeBox, top);
+        _marqueeBox.Width = Math.Max(1, w);
+        _marqueeBox.Height = Math.Max(1, h);
+        _marqueeBox.Visibility = Visibility.Visible;
+
+        SelectIconsInRect(new Rect(left, top, w, h));
+    }
+
+    private void OnSurfaceMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_marqueeActive) return;
+        _marqueeActive = false;
+        RootSurface.ReleaseMouseCapture();
+        if (_marqueeBox != null) _marqueeBox.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnSurfaceMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, RootSurface)) return;
+        e.Handled = true;
+        _renamingIconId = null;
+        _selectedIconIds.Clear();
+        UpdateIconSelectionVisuals();
+
+        var pt = e.GetPosition(RootSurface);
+        var s = _controller.PinnedStore.Settings;
+        var dto = _controller.ShellContextMenu.BuildMenuForDesktopBackground(
+            s.ShowDesktopIcons, s.ShowDesktopWidgets, s.InvertedLayout, pt.X, pt.Y);
+        if (dto != null)
+        {
+            _contextMenuHost.Show(dto, IsContextMenuLightTheme());
+        }
+    }
+
+    private void OnDesktopKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            _contextMenuHost.Close();
+            _renamingIconId = null;
+            _selectedIconIds.Clear();
+            RebuildIconsLayout();
+            return;
+        }
+
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox) return;
+
+        if (e.Key == Key.F5)
+        {
+            e.Handled = true;
+            _controller.RefreshDesktopFull();
+            return;
+        }
+
+        if (_selectedIconIds.Count == 0 || _renamingIconId != null) return;
+
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            foreach (string id in _selectedIconIds.ToList())
+            {
+                var item = _placedIcons.FirstOrDefault(p => p.Item.Id == id)?.Item;
+                if (item != null) _controller.DesktopItems.OpenItem(item.Path);
+            }
+        }
+        else if (e.Key == Key.F2 && _selectedIconIds.Count == 1)
+        {
+            string id = _selectedIconIds.First();
+            var item = _placedIcons.FirstOrDefault(p => p.Item.Id == id)?.Item;
+            if (item != null && item.Kind != "recycle-bin")
+            {
+                e.Handled = true;
+                _renamingIconId = id;
+                RebuildIconsLayout();
+            }
+        }
+        else if (e.Key == Key.Delete)
+        {
+            e.Handled = true;
+            foreach (string id in _selectedIconIds.ToList())
+            {
+                var item = _placedIcons.FirstOrDefault(p => p.Item.Id == id)?.Item;
+                if (item != null && item.Kind != "recycle-bin")
+                {
+                    _controller.DesktopItems.MoveToRecycleBin(item.Path);
+                }
+            }
+            _selectedIconIds.Clear();
+        }
+        else if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+        {
+            e.Handled = true;
+            NavigateIconSelection(e.Key);
+        }
+    }
+
+    // ─── External OS File Drop-In ───────────────────────────────────────────────
+    private (int Col, int Row, int MaxCols, int MaxRows, string? TargetFolder, string? TargetKind, double Left, double Top) ResolveExternalDrop(Point pt)
+    {
+        double vw = Math.Max(100, ActualWidth);
+        double vh = Math.Max(100, ActualHeight);
+        bool inv = _controller.PinnedStore.Settings.InvertedLayout;
+        var m = WidgetLayoutEngine.ComputeDesktopGridMetrics(vw, vh, inv);
+
+        int rawCol = (int)Math.Floor((vw - m.EdgeMarginX - pt.X) / WidgetLayoutEngine.DesktopCellW);
+        int rawRow = (int)Math.Floor((pt.Y - m.MarginTop) / WidgetLayoutEngine.DesktopCellH);
+        int col = Math.Clamp(rawCol, 0, m.MaxCols - 1);
+        int row = Math.Clamp(rawRow, 0, m.MaxRows - 1);
+        double left = vw - m.EdgeMarginX - (col + 1) * WidgetLayoutEngine.DesktopCellW;
+        double top = m.MarginTop + row * WidgetLayoutEngine.DesktopCellH;
+
+        string? targetPath = null;
+        string? targetKind = null;
+        if (_controller.PinnedStore.Settings.ShowDesktopIcons && rawCol >= 0 && rawCol < m.MaxCols && rawRow >= 0 && rawRow < m.MaxRows)
+        {
+            var hit = _placedIcons.FirstOrDefault(p => p.Col == rawCol && p.Row == rawRow && (p.Item.Kind is "folder" or "recycle-bin"));
+            if (hit != null)
+            {
+                targetPath = hit.Item.Path;
+                targetKind = hit.Item.Kind;
+            }
+        }
+        return (col, row, m.MaxCols, m.MaxRows, targetPath, targetKind, left, top);
+    }
+
+    private void OnExternalDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.None;
+            return;
+        }
+        e.Handled = true;
+        bool ctrl = (e.KeyStates & DragDropKeyStates.ControlKey) != 0;
+        bool alt = (e.KeyStates & DragDropKeyStates.AltKey) != 0;
+        e.Effects = ctrl ? DragDropEffects.Copy : alt ? DragDropEffects.Link : DragDropEffects.Move;
+
+        var slot = ResolveExternalDrop(e.GetPosition(RootSurface));
+        if (_externalDropHighlight != null)
+        {
+            Canvas.SetLeft(_externalDropHighlight, slot.Left);
+            Canvas.SetTop(_externalDropHighlight, slot.Top);
+            _externalDropHighlight.BorderBrush = slot.TargetKind == "recycle-bin"
+                ? WidgetVisualHelper.SolidAlpha(230, 251, 113, 133)
+                : slot.TargetKind == "folder"
+                    ? WidgetVisualHelper.SolidAlpha(240, 125, 211, 252)
+                    : WidgetVisualHelper.SolidAlpha(220, 125, 211, 252);
+            _externalDropHighlight.Background = slot.TargetKind == "recycle-bin"
+                ? WidgetVisualHelper.SolidAlpha(52, 244, 63, 94)
+                : WidgetVisualHelper.SolidAlpha(42, 56, 189, 248);
+            _externalDropHighlight.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnExternalDrop(object sender, DragEventArgs e)
+    {
+        if (_externalDropHighlight != null) _externalDropHighlight.Visibility = Visibility.Collapsed;
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Handled = true;
+
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
+        var slot = ResolveExternalDrop(e.GetPosition(RootSurface));
+        bool ctrl = (e.KeyStates & DragDropKeyStates.ControlKey) != 0;
+        bool shift = (e.KeyStates & DragDropKeyStates.ShiftKey) != 0;
+        bool alt = (e.KeyStates & DragDropKeyStates.AltKey) != 0;
+
+        _controller.DesktopItems.HandleExternalFileDrop(
+            files, slot.Col, slot.Row, slot.MaxCols, slot.MaxRows, slot.TargetFolder, ctrl, shift, alt);
+    }
+
+    // ─── Outbound Native Windows Shell OLE Drag-and-Drop ────────────────────────
     public void BeginTrackInternalDrag(IReadOnlyList<string> sourcePaths)
     {
         if (_disposed || _isRunningNativeOleDrag) return;
@@ -231,13 +532,12 @@ public partial class DesktopSurfaceWindow : Window
 
     private void OnOutboundDragTick(object? sender, EventArgs e)
     {
-        if (_disposed || _isRunningNativeOleDrag || _activeDragPaths is not { Length: > 0 })
+        if (_disposed || _isRunningNativeOleDrag || _activeDragPaths is not { Length: > 0 } paths)
         {
             StopTrackInternalDrag();
             return;
         }
 
-        // Stop immediately if left mouse button was released
         if ((Win32Native.GetAsyncKeyState(Win32Native.VK_LBUTTON) & 0x8000) == 0)
         {
             StopTrackInternalDrag();
@@ -248,10 +548,10 @@ public partial class DesktopSurfaceWindow : Window
         IntPtr under = Win32Native.WindowFromPoint(pt);
         if (!IsExternalDropCandidateWindow(under)) return;
 
-        // Cursor entered an external application window (e.g., File Explorer) ->
-        // ask JS to release pointer capture & hide CSS drag ghost, then hand off to native OLE DoDragDrop!
+        // Cursor entered external app (e.g. File Explorer) -> release WPF capture & run native OLE drag!
         StopTrackInternalDrag();
-        PostStateJson("{\"type\":\"desktop:handoffNativeDrag\"}");
+        CancelInternalIconDragForOleHandoff();
+        _outboundDragTimer.Dispatcher.BeginInvoke(DispatcherPriority.Input, () => ExecuteNativeOleDrag(paths));
     }
 
     private bool IsExternalDropCandidateWindow(IntPtr underHwnd)
@@ -269,11 +569,7 @@ public partial class DesktopSurfaceWindow : Window
         var cls = new StringBuilder(64);
         Win32Native.GetClassName(root, cls, cls.Capacity);
         string className = cls.ToString();
-        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
-        {
-            return false;
-        }
-
+        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
         return true;
     }
 
@@ -281,15 +577,14 @@ public partial class DesktopSurfaceWindow : Window
     {
         if (_disposed || _isRunningNativeOleDrag)
         {
-            PostStateJson("{\"type\":\"desktop:nativeDragEnded\"}");
+            ClearOutboundDragDimming();
             return;
         }
         StopTrackInternalDrag();
 
-        // Only start OLE drag if user is still physically holding the left mouse button
         if ((Win32Native.GetAsyncKeyState(Win32Native.VK_LBUTTON) & 0x8000) == 0)
         {
-            PostStateJson("{\"type\":\"desktop:nativeDragEnded\"}");
+            ClearOutboundDragDimming();
             return;
         }
 
@@ -299,7 +594,7 @@ public partial class DesktopSurfaceWindow : Window
             .ToArray();
         if (validPaths.Length == 0)
         {
-            PostStateJson("{\"type\":\"desktop:nativeDragEnded\"}");
+            ClearOutboundDragDimming();
             return;
         }
 
@@ -307,22 +602,11 @@ public partial class DesktopSurfaceWindow : Window
         try
         {
             Win32Native.ReleaseCapture();
-            ShellLogger.Info($"DesktopSurfaceWindow: starting native Shell drag ({validPaths.Length} items)");
-
-            if (!TryRunShellDragDrop(validPaths, out uint shellEffect))
+            if (!TryRunShellDragDrop(validPaths, out _))
             {
-                var dataObj = new System.Windows.DataObject(System.Windows.DataFormats.FileDrop, validPaths);
-                var wpfEffect = System.Windows.DragDrop.DoDragDrop(
-                    this,
-                    dataObj,
-                    System.Windows.DragDropEffects.Move
-                    | System.Windows.DragDropEffects.Copy
-                    | System.Windows.DragDropEffects.Link);
-                ShellLogger.Info($"DesktopSurfaceWindow: fallback WPF OLE drag finished (effect={wpfEffect})");
-            }
-            else
-            {
-                ShellLogger.Info($"DesktopSurfaceWindow: native Shell drag finished (effect={shellEffect})");
+                var dataObj = new DataObject(DataFormats.FileDrop, validPaths);
+                System.Windows.DragDrop.DoDragDrop(
+                    this, dataObj, DragDropEffects.Move | DragDropEffects.Copy | DragDropEffects.Link);
             }
         }
         catch (Exception ex)
@@ -332,14 +616,11 @@ public partial class DesktopSurfaceWindow : Window
         finally
         {
             _isRunningNativeOleDrag = false;
+            ClearOutboundDragDimming();
             _controller.DesktopItems.RefreshNow();
-            PostStateJson("{\"type\":\"desktop:nativeDragEnded\"}");
             _ = Task.Delay(320).ContinueWith(_ =>
             {
-                if (!_disposed)
-                {
-                    Dispatcher.BeginInvoke(() => _controller.DesktopItems.RefreshNow());
-                }
+                if (!_disposed) Dispatcher.BeginInvoke(() => _controller.DesktopItems.RefreshNow());
             });
         }
     }
@@ -356,60 +637,36 @@ public partial class DesktopSurfaceWindow : Window
         {
             foreach (string path in paths)
             {
-                if (Win32Native.SHParseDisplayName(path, IntPtr.Zero, out IntPtr pidl, 0, out _) == 0
-                    && pidl != IntPtr.Zero)
-                {
+                if (Win32Native.SHParseDisplayName(path, IntPtr.Zero, out IntPtr pidl, 0, out _) == 0 && pidl != IntPtr.Zero)
                     pidls.Add(pidl);
-                }
             }
             if (pidls.Count == 0) return false;
 
-            int hr = Win32Native.SHCreateShellItemArrayFromIDLists(
-                (uint)pidls.Count,
-                pidls.ToArray(),
-                out itemArray);
+            int hr = Win32Native.SHCreateShellItemArrayFromIDLists((uint)pidls.Count, pidls.ToArray(), out itemArray);
             if (hr < 0 || itemArray == null) return false;
 
             Guid bhid = Win32Native.BHID_DataObject;
             Guid iid = Win32Native.IID_IDataObject;
             hr = itemArray.BindToHandler(IntPtr.Zero, ref bhid, ref iid, out rawDataObj);
-            if (hr < 0 || rawDataObj is not System.Runtime.InteropServices.ComTypes.IDataObject shellDataObj)
-            {
-                return false;
-            }
+            if (hr < 0 || rawDataObj is not System.Runtime.InteropServices.ComTypes.IDataObject shellDataObj) return false;
 
-            // Attach the item's crisp translucent icon + Windows 11 "Move to / Copy to" DropDescription badge
             AttachShellDragImage(paths, shellDataObj, out rawDragHelper);
 
-            uint allowed = Win32Native.DROPEFFECT_COPY
-                | Win32Native.DROPEFFECT_MOVE
-                | Win32Native.DROPEFFECT_LINK;
+            uint allowed = Win32Native.DROPEFFECT_COPY | Win32Native.DROPEFFECT_MOVE | Win32Native.DROPEFFECT_LINK;
             hr = Win32Native.SHDoDragDrop(IntPtr.Zero, shellDataObj, IntPtr.Zero, allowed, out effect);
             return hr >= 0;
         }
         catch (Exception ex)
         {
-            ShellLogger.Error("TryRunShellDragDrop failed, will fall back to WPF DoDragDrop", ex);
+            ShellLogger.Error("TryRunShellDragDrop failed, falling back to WPF DoDragDrop", ex);
             return false;
         }
         finally
         {
-            if (rawDragHelper != null && Marshal.IsComObject(rawDragHelper))
-            {
-                Marshal.ReleaseComObject(rawDragHelper);
-            }
-            if (rawDataObj != null && Marshal.IsComObject(rawDataObj))
-            {
-                Marshal.ReleaseComObject(rawDataObj);
-            }
-            if (itemArray != null && Marshal.IsComObject(itemArray))
-            {
-                Marshal.ReleaseComObject(itemArray);
-            }
-            foreach (IntPtr pidl in pidls)
-            {
-                Win32Native.CoTaskMemFree(pidl);
-            }
+            if (rawDragHelper != null && Marshal.IsComObject(rawDragHelper)) Marshal.ReleaseComObject(rawDragHelper);
+            if (rawDataObj != null && Marshal.IsComObject(rawDataObj)) Marshal.ReleaseComObject(rawDataObj);
+            if (itemArray != null && Marshal.IsComObject(itemArray)) Marshal.ReleaseComObject(itemArray);
+            foreach (IntPtr pidl in pidls) Win32Native.CoTaskMemFree(pidl);
         }
     }
 
@@ -428,7 +685,6 @@ public partial class DesktopSurfaceWindow : Window
             if (helperComObject is not Win32Native.IDragSourceHelper2 dragHelper) return;
 
             dragHelper.SetFlags(Win32Native.DSH_ALLOWDROPDESCRIPTIONTEXT);
-
             const int canvasSize = 96;
             hBitmap = CreateDragPreviewHBitmap(paths, canvasSize);
             if (hBitmap == IntPtr.Zero) return;
@@ -440,14 +696,7 @@ public partial class DesktopSurfaceWindow : Window
                 hbmpDragImage = hBitmap,
                 crColorKey = Win32Native.CLR_NONE,
             };
-
-            int hr = dragHelper.InitializeFromBitmap(ref shdi, dataObj);
-            ShellLogger.Info($"DesktopSurfaceWindow: IDragSourceHelper2.InitializeFromBitmap hr=0x{hr:X}");
-            if (hr >= 0)
-            {
-                // Ownership of hBitmap transferred to Windows Shell drag helper
-                hBitmap = IntPtr.Zero;
-            }
+            if (dragHelper.InitializeFromBitmap(ref shdi, dataObj) >= 0) hBitmap = IntPtr.Zero;
         }
         catch (Exception ex)
         {
@@ -455,40 +704,31 @@ public partial class DesktopSurfaceWindow : Window
         }
         finally
         {
-            if (hBitmap != IntPtr.Zero)
-            {
-                Win32Native.DeleteObject(hBitmap);
-            }
+            if (hBitmap != IntPtr.Zero) Win32Native.DeleteObject(hBitmap);
         }
     }
 
     private IntPtr CreateDragPreviewHBitmap(string[] paths, int canvasSize)
     {
-        using var canvas = new System.Drawing.Bitmap(
-            canvasSize,
-            canvasSize,
-            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using var canvas = new System.Drawing.Bitmap(canvasSize, canvasSize, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using var g = System.Drawing.Graphics.FromImage(canvas);
         g.Clear(System.Drawing.Color.Transparent);
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
 
-        // Decode the primary dragged desktop item's cached high-res icon PNG (instant, zero disk I/O)
         System.Drawing.Bitmap? iconBmp = null;
         try
         {
-            var desktopItem = _controller.DesktopItems.CurrentItems
+            var item = _controller.DesktopItems.CurrentItems
                 .FirstOrDefault(i => string.Equals(i.Path, paths[0], StringComparison.OrdinalIgnoreCase));
-            string? dataUrl = desktopItem?.IconDataUrl;
+            string? dataUrl = item?.IconDataUrl;
             const string prefix = "base64,";
             if (!string.IsNullOrWhiteSpace(dataUrl))
             {
                 int idx = dataUrl.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
                 if (idx >= 0)
                 {
-                    byte[] bytes = Convert.FromBase64String(dataUrl.Substring(idx + prefix.Length));
-                    using var ms = new MemoryStream(bytes);
+                    using var ms = new MemoryStream(Convert.FromBase64String(dataUrl[(idx + prefix.Length)..]));
                     iconBmp = new System.Drawing.Bitmap(ms);
                 }
             }
@@ -501,44 +741,30 @@ public partial class DesktopSurfaceWindow : Window
             }
             else
             {
-                // Clean fallback badge if icon wasn't cached
                 using var bgBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(215, 36, 44, 58));
                 g.FillEllipse(bgBrush, 18, 18, canvasSize - 36, canvasSize - 36);
             }
 
-            // For multi-file drags, draw a crisp blue count pill in the bottom-right corner
             if (paths.Length > 1)
             {
                 string countText = paths.Length.ToString();
                 using var badgeBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(245, 10, 132, 255));
                 using var badgeBorder = new System.Drawing.Pen(System.Drawing.Color.FromArgb(230, 255, 255, 255), 1.5f);
                 using var font = new System.Drawing.Font("Segoe UI", 10f, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point);
-                var textSize = g.MeasureString(countText, font);
-                float pillW = Math.Max(24f, textSize.Width + 10f);
-                float pillH = 22f;
-                float pillX = canvasSize - pillW - 6f;
-                float pillY = canvasSize - pillH - 6f;
+                var ts = g.MeasureString(countText, font);
+                float pillW = Math.Max(24f, ts.Width + 10f), pillH = 22f;
+                float pillX = canvasSize - pillW - 6f, pillY = canvasSize - pillH - 6f;
                 g.FillEllipse(badgeBrush, pillX, pillY, pillW, pillH);
                 g.DrawEllipse(badgeBorder, pillX, pillY, pillW, pillH);
                 using var textBrush = new System.Drawing.SolidBrush(System.Drawing.Color.White);
-                using var sf = new System.Drawing.StringFormat
-                {
-                    Alignment = System.Drawing.StringAlignment.Center,
-                    LineAlignment = System.Drawing.StringAlignment.Center,
-                };
-                g.DrawString(
-                    countText,
-                    font,
-                    textBrush,
-                    new System.Drawing.RectangleF(pillX, pillY, pillW, pillH),
-                    sf);
+                using var sf = new System.Drawing.StringFormat { Alignment = System.Drawing.StringAlignment.Center, LineAlignment = System.Drawing.StringAlignment.Center };
+                g.DrawString(countText, font, textBrush, new System.Drawing.RectangleF(pillX, pillY, pillW, pillH), sf);
             }
         }
         finally
         {
             iconBmp?.Dispose();
         }
-
         return canvas.GetHbitmap(System.Drawing.Color.FromArgb(0));
     }
 
@@ -550,12 +776,32 @@ public partial class DesktopSurfaceWindow : Window
         }
         if (msg == Win32Native.WM_WINDOWPOSCHANGING && lParam != IntPtr.Zero)
         {
-            // Force strictly behind all normal application windows at all times
             var wp = Marshal.PtrToStructure<Win32Native.WINDOWPOS>(lParam);
             wp.hwndInsertAfter = Win32Native.HWND_BOTTOM;
             wp.flags &= ~Win32Native.SWP_NOZORDER;
             Marshal.StructureToPtr(wp, lParam, false);
         }
         return IntPtr.Zero;
+    }
+
+    private void Cleanup()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _outboundDragTimer.Stop();
+        _widgetClockTimer.Stop();
+        _galleryWindow?.Close();
+        _contextMenuHost.Dispose();
+        DisposeAllWidgets();
+
+        _controller.NativeDesktopStateChanged -= OnControllerStateChanged;
+        _controller.NativeDesktopItemsChanged -= OnControllerItemsChanged;
+        _controller.NativeDesktopSystemChanged -= OnControllerSystemChanged;
+        _controller.NativeDesktopMediaChanged -= OnControllerMediaChanged;
+        _controller.NativeDesktopTimerChanged -= OnControllerTimerChanged;
+        _controller.NativeDesktopPhotosChanged -= OnControllerPhotosChanged;
+        _controller.NativeDesktopRenameRequested -= OnControllerRenameRequested;
+        _controller.NativeDesktopRefreshPulseRequested -= TriggerRefreshPulse;
+        _controller.NativeOpenWidgetGalleryRequested -= OpenWidgetGalleryWindow;
     }
 }

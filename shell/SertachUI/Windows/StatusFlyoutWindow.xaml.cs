@@ -76,8 +76,11 @@ public partial class StatusFlyoutWindow : Window
     private DateTime _wifiRefreshAnimationUntilUtc = DateTime.MinValue;
     private string? _wifiActionPendingSsid;
     private PasswordBox? _wifiPasswordBox;
+    private TextBox? _wifiPasswordPlainBox;
     private string _wifiPassword = string.Empty;
     private string? _wifiPasswordSsid;
+    private bool _wifiPasswordVisible;
+    private string? _wifiForcePasswordSsid;
     private string? _wifiConnectionErrorSsid;
     private string? _wifiConnectionErrorKey;
     private List<SearchEntry>? _cachedSearchIndex;
@@ -790,11 +793,14 @@ public partial class StatusFlyoutWindow : Window
                 {
                     _wifiPassword = string.Empty;
                     _wifiPasswordSsid = _selectedWifiSsid;
+                    _wifiPasswordVisible = false;
+                    _wifiForcePasswordSsid = null;
                     _wifiConnectionErrorSsid = null;
                     _wifiConnectionErrorKey = null;
                 }
 
                 _wifiPasswordBox = null;
+                _wifiPasswordPlainBox = null;
                 int selectedIndex = networks.FindIndex(n => string.Equals(n.Ssid, _selectedWifiSsid, StringComparison.OrdinalIgnoreCase));
                 if (selectedIndex > 0)
                 {
@@ -953,6 +959,64 @@ public partial class StatusFlyoutWindow : Window
         // Windows 11 Expanded Body
         if (expanded)
         {
+            bool wifiActionPending = string.Equals(_wifiActionPendingSsid, net.Ssid, StringComparison.OrdinalIgnoreCase);
+            bool wifiActionBlocked = _wifiActionPendingSsid is not null;
+            bool showingPasswordInput = !net.Connected
+                && CanEnterWifiPassword(net)
+                && (!net.HasProfile || string.Equals(_wifiForcePasswordSsid, net.Ssid, StringComparison.OrdinalIgnoreCase));
+
+            Action triggerConnect = () =>
+            {
+                if (wifiActionBlocked) return;
+                string password = _wifiPasswordVisible
+                    ? (_wifiPasswordPlainBox?.Text ?? _wifiPassword)
+                    : (_wifiPasswordBox?.Password ?? _wifiPassword);
+
+                if (showingPasswordInput)
+                {
+                    if (string.IsNullOrEmpty(password))
+                    {
+                        _wifiConnectionErrorSsid = net.Ssid;
+                        _wifiConnectionErrorKey = "flyout.wifiPasswordRequired";
+                        RenderAndPosition(animateEntrance: false);
+                        return;
+                    }
+
+                    if (!_controller.SystemStatus.IsWifiPasswordValid(net, password))
+                    {
+                        _wifiConnectionErrorSsid = net.Ssid;
+                        _wifiConnectionErrorKey = "flyout.wifiPasswordInvalid";
+                        RenderAndPosition(animateEntrance: false);
+                        return;
+                    }
+
+                    _wifiPassword = password;
+                    _wifiPasswordSsid = net.Ssid;
+                    _wifiConnectionErrorSsid = null;
+                    _wifiConnectionErrorKey = null;
+                    BeginWifiConnect(net, password);
+                    return;
+                }
+
+                if (net.HasProfile)
+                {
+                    _wifiConnectionErrorSsid = null;
+                    _wifiConnectionErrorKey = null;
+                    BeginWifiConnect(net, null);
+                    return;
+                }
+
+                if (!net.Secured)
+                {
+                    _wifiConnectionErrorSsid = null;
+                    _wifiConnectionErrorKey = null;
+                    BeginWifiConnect(net, string.Empty);
+                    return;
+                }
+
+                OpenUriAndClose("ms-settings:network-wifi");
+            };
+
             if (!net.Connected)
             {
                 // Authentic Windows 11 "Connect automatically" checkbox aligned cleanly under SSID text
@@ -963,7 +1027,7 @@ public partial class StatusFlyoutWindow : Window
                     RenderAndPosition(animateEntrance: false);
                 }));
 
-                if (CanEnterWifiPassword(net))
+                if (showingPasswordInput)
                 {
                     var passwordPanel = new StackPanel { Margin = new Thickness(38, 10, 0, 0) };
                     TextBlock? passwordError = null;
@@ -975,19 +1039,128 @@ public partial class StatusFlyoutWindow : Window
                         Foreground = MutedBrush(),
                         Margin = new Thickness(0, 0, 0, 5),
                     });
-                    var passwordBox = new PasswordBox
+
+                    string currentPassword = string.Equals(_wifiPasswordSsid, net.Ssid, StringComparison.OrdinalIgnoreCase)
+                        ? _wifiPassword
+                        : string.Empty;
+
+                    var inputGrid = new Grid();
+                    inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    if (_wifiPasswordVisible)
                     {
-                        Password = string.Equals(_wifiPasswordSsid, net.Ssid, StringComparison.OrdinalIgnoreCase) ? _wifiPassword : string.Empty,
-                        FontFamily = UiFont,
-                        FontSize = 13,
-                        Foreground = PrimaryBrush(),
-                        CaretBrush = Brushes.White,
+                        var plainBox = new TextBox
+                        {
+                            Text = currentPassword,
+                            FontFamily = UiFont,
+                            FontSize = 13,
+                            Foreground = PrimaryBrush(),
+                            CaretBrush = PrimaryBrush(),
+                            Background = Brushes.Transparent,
+                            BorderThickness = new Thickness(0),
+                            Padding = new Thickness(8, 4, 4, 4),
+                            VerticalContentAlignment = VerticalAlignment.Center,
+                            IsEnabled = _wifiActionPendingSsid is null,
+                        };
+                        plainBox.TextChanged += (_, _) =>
+                        {
+                            _wifiPassword = plainBox.Text;
+                            _wifiPasswordSsid = net.Ssid;
+                            _wifiConnectionErrorSsid = null;
+                            _wifiConnectionErrorKey = null;
+                            if (passwordError is not null)
+                            {
+                                passwordError.Text = string.Empty;
+                            }
+                        };
+                        plainBox.KeyDown += (_, e) =>
+                        {
+                            if (e.Key == Key.Enter)
+                            {
+                                e.Handled = true;
+                                triggerConnect();
+                            }
+                        };
+                        _wifiPasswordPlainBox = plainBox;
+                        _wifiPasswordBox = null;
+                        Grid.SetColumn(plainBox, 0);
+                        inputGrid.Children.Add(plainBox);
+                    }
+                    else
+                    {
+                        var passwordBox = new PasswordBox
+                        {
+                            Password = currentPassword,
+                            FontFamily = UiFont,
+                            FontSize = 13,
+                            Foreground = PrimaryBrush(),
+                            CaretBrush = PrimaryBrush(),
+                            Background = Brushes.Transparent,
+                            BorderThickness = new Thickness(0),
+                            Padding = new Thickness(8, 4, 4, 4),
+                            VerticalContentAlignment = VerticalAlignment.Center,
+                            IsEnabled = _wifiActionPendingSsid is null,
+                        };
+                        passwordBox.PasswordChanged += (_, _) =>
+                        {
+                            _wifiPassword = passwordBox.Password;
+                            _wifiPasswordSsid = net.Ssid;
+                            _wifiConnectionErrorSsid = null;
+                            _wifiConnectionErrorKey = null;
+                            if (passwordError is not null)
+                            {
+                                passwordError.Text = string.Empty;
+                            }
+                        };
+                        passwordBox.KeyDown += (_, e) =>
+                        {
+                            if (e.Key == Key.Enter)
+                            {
+                                e.Handled = true;
+                                triggerConnect();
+                            }
+                        };
+                        _wifiPasswordBox = passwordBox;
+                        _wifiPasswordPlainBox = null;
+                        Grid.SetColumn(passwordBox, 0);
+                        inputGrid.Children.Add(passwordBox);
+                    }
+
+                    var eyeBtn = new Button
+                    {
+                        Width = 28,
+                        Height = 28,
+                        Margin = new Thickness(0, 0, 2, 0),
                         Background = Brushes.Transparent,
                         BorderThickness = new Thickness(0),
-                        Padding = new Thickness(8, 4, 8, 4),
-                        VerticalContentAlignment = VerticalAlignment.Center,
+                        Cursor = Cursors.Hand,
+                        ToolTip = Loc.T("flyout.wifiShowPassword"),
                         IsEnabled = _wifiActionPendingSsid is null,
+                        Style = CleanButtonStyle,
+                        Content = new TextBlock
+                        {
+                            Text = _wifiPasswordVisible ? "\uED1A" : "\uE7B3",
+                            FontFamily = FluentIconFont,
+                            FontSize = 12,
+                            Foreground = MutedBrush(),
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        },
                     };
+                    eyeBtn.Click += (_, _) =>
+                    {
+                        if (_wifiActionPendingSsid is not null) return;
+                        _wifiPassword = _wifiPasswordVisible
+                            ? (_wifiPasswordPlainBox?.Text ?? _wifiPassword)
+                            : (_wifiPasswordBox?.Password ?? _wifiPassword);
+                        _wifiPasswordSsid = net.Ssid;
+                        _wifiPasswordVisible = !_wifiPasswordVisible;
+                        RenderAndPosition(animateEntrance: false);
+                    };
+                    Grid.SetColumn(eyeBtn, 1);
+                    inputGrid.Children.Add(eyeBtn);
+
                     var passwordBorder = new Border
                     {
                         Height = 32,
@@ -995,19 +1168,8 @@ public partial class StatusFlyoutWindow : Window
                         BorderThickness = new Thickness(1),
                         BorderBrush = new SolidColorBrush(_isDark ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(42, 0, 0, 0)),
                         Background = new SolidColorBrush(_isDark ? Color.FromArgb(12, 255, 255, 255) : Color.FromArgb(10, 0, 0, 0)),
-                        Child = passwordBox,
+                        Child = inputGrid,
                     };
-                    passwordBox.PasswordChanged += (_, _) =>
-                    {
-                        _wifiPassword = passwordBox.Password;
-                        _wifiConnectionErrorSsid = null;
-                        _wifiConnectionErrorKey = null;
-                        if (passwordError is not null)
-                        {
-                            passwordError.Text = string.Empty;
-                        }
-                    };
-                    _wifiPasswordBox = passwordBox;
                     passwordPanel.Children.Add(passwordBorder);
                     if (string.Equals(_wifiConnectionErrorSsid, net.Ssid, StringComparison.OrdinalIgnoreCase)
                         && _wifiConnectionErrorKey is not null)
@@ -1025,11 +1187,22 @@ public partial class StatusFlyoutWindow : Window
                     }
                     outerStack.Children.Add(passwordPanel);
                 }
+                else if (string.Equals(_wifiConnectionErrorSsid, net.Ssid, StringComparison.OrdinalIgnoreCase)
+                    && _wifiConnectionErrorKey is not null)
+                {
+                    outerStack.Children.Add(new TextBlock
+                    {
+                        Text = Loc.T(_wifiConnectionErrorKey),
+                        FontFamily = UiFont,
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(Color.FromRgb(255, 105, 97)),
+                        Margin = new Thickness(38, 8, 0, 0),
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
             }
 
             var actionRow = new DockPanel { Margin = new Thickness(0, 14, 0, 2) };
-            bool wifiActionPending = string.Equals(_wifiActionPendingSsid, net.Ssid, StringComparison.OrdinalIgnoreCase);
-            bool wifiActionBlocked = _wifiActionPendingSsid is not null;
             UIElement actionBtn = net.Connected
                 ? BuildWin11WifiActionButton(Loc.T("flyout.wifiDisconnect"), accent: false, isPending: wifiActionPending, isBlocked: wifiActionBlocked, onClick: () =>
                 {
@@ -1038,52 +1211,7 @@ public partial class StatusFlyoutWindow : Window
                     _controller.BroadcastSystemIfChanged(force: true);
                     BeginWifiAction(net.Ssid, shouldBeConnected: false);
                 })
-                : BuildWin11WifiActionButton(Loc.T("flyout.wifiConnect"), accent: true, isPending: wifiActionPending, isBlocked: wifiActionBlocked, onClick: () =>
-                {
-                    if (wifiActionBlocked) return;
-                    string password = _wifiPasswordBox?.Password ?? string.Empty;
-                    bool canEnterPassword = CanEnterWifiPassword(net);
-                    bool requestAccepted;
-                    if (canEnterPassword && password.Length > 0)
-                    {
-                        requestAccepted = _controller.SystemStatus.ConnectWifiWithPassword(net, password, _wifiAutoConnect);
-                    }
-                    else if (net.HasProfile)
-                    {
-                        requestAccepted = _controller.SystemStatus.ConnectWifiProfile(net.ProfileName);
-                    }
-                    else if (!net.Secured)
-                    {
-                        requestAccepted = _controller.SystemStatus.ConnectWifiWithPassword(net, string.Empty, _wifiAutoConnect);
-                    }
-                    else if (canEnterPassword)
-                    {
-                        _wifiConnectionErrorSsid = net.Ssid;
-                        _wifiConnectionErrorKey = "flyout.wifiPasswordRequired";
-                        RenderAndPosition(animateEntrance: false);
-                        return;
-                    }
-                    else
-                    {
-                        OpenUriAndClose("ms-settings:network-wifi");
-                        return;
-                    }
-
-                    if (requestAccepted)
-                    {
-                        _wifiPassword = string.Empty;
-                        _wifiConnectionErrorSsid = null;
-                        _wifiConnectionErrorKey = null;
-                        _controller.BroadcastSystemIfChanged(force: true);
-                        BeginWifiAction(net.Ssid, shouldBeConnected: true);
-                    }
-                    else
-                    {
-                        _wifiConnectionErrorSsid = net.Ssid;
-                        _wifiConnectionErrorKey = "flyout.wifiConnectionFailed";
-                        RenderAndPosition(animateEntrance: false);
-                    }
-                });
+                : BuildWin11WifiActionButton(Loc.T("flyout.wifiConnect"), accent: true, isPending: wifiActionPending, isBlocked: wifiActionBlocked, onClick: triggerConnect);
 
             DockPanel.SetDock(actionBtn, Dock.Right);
             actionRow.Children.Add(actionBtn);
@@ -1112,6 +1240,9 @@ public partial class StatusFlyoutWindow : Window
                 if (!string.Equals(_selectedWifiSsid, net.Ssid, StringComparison.OrdinalIgnoreCase))
                 {
                     _wifiPassword = string.Empty;
+                    _wifiPasswordSsid = null;
+                    _wifiPasswordVisible = false;
+                    _wifiForcePasswordSsid = null;
                     _wifiConnectionErrorSsid = null;
                     _wifiConnectionErrorKey = null;
                 }
@@ -1121,6 +1252,54 @@ public partial class StatusFlyoutWindow : Window
         }
 
         return card;
+    }
+
+    private void BeginWifiConnect(WifiNetworkInfo net, string? password)
+    {
+        _wifiActionPendingSsid = net.Ssid;
+        RenderAndPosition(animateEntrance: false);
+        _ = MonitorWifiConnectAsync(net, password);
+    }
+
+    private async Task MonitorWifiConnectAsync(WifiNetworkInfo net, string? password)
+    {
+        WifiConnectResult result = await _controller.SystemStatus.ConnectWifiAndWaitAsync(net, password, _wifiAutoConnect);
+
+        if (!string.Equals(_wifiActionPendingSsid, net.Ssid, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _wifiActionPendingSsid = null;
+        if (result.Status == WifiConnectStatus.Connected)
+        {
+            _wifiPassword = string.Empty;
+            _wifiPasswordSsid = null;
+            _wifiPasswordVisible = false;
+            _wifiForcePasswordSsid = null;
+            _wifiConnectionErrorSsid = null;
+            _wifiConnectionErrorKey = null;
+        }
+        else if (result.Status == WifiConnectStatus.InvalidPasswordLength)
+        {
+            _wifiConnectionErrorSsid = net.Ssid;
+            _wifiConnectionErrorKey = "flyout.wifiPasswordInvalid";
+        }
+        else
+        {
+            _wifiConnectionErrorSsid = net.Ssid;
+            _wifiConnectionErrorKey = "flyout.wifiConnectionFailed";
+            if (net.HasProfile && CanEnterWifiPassword(net))
+            {
+                _wifiForcePasswordSsid = net.Ssid;
+            }
+        }
+
+        _controller.BroadcastSystemIfChanged(force: true);
+        if (IsVisible && _currentMode == StatusFlyoutMode.Wifi)
+        {
+            RenderAndPosition(animateEntrance: false);
+        }
     }
 
     private void BeginWifiAction(string ssid, bool shouldBeConnected)
@@ -1133,7 +1312,7 @@ public partial class StatusFlyoutWindow : Window
     private async Task MonitorWifiActionAsync(string ssid, bool shouldBeConnected)
     {
         bool completed = false;
-        for (int attempt = 0; attempt < 60; attempt++)
+        for (int attempt = 0; attempt < 20; attempt++)
         {
             await Task.Delay(500);
             _controller.SystemStatus.InvalidateNetworkCache();
@@ -1159,6 +1338,9 @@ public partial class StatusFlyoutWindow : Window
         if (completed)
         {
             _wifiPassword = string.Empty;
+            _wifiPasswordSsid = null;
+            _wifiPasswordVisible = false;
+            _wifiForcePasswordSsid = null;
             _wifiConnectionErrorSsid = null;
             _wifiConnectionErrorKey = null;
         }
@@ -2709,16 +2891,16 @@ public partial class StatusFlyoutWindow : Window
         var btnGrid = new UniformGrid { Columns = 2 };
         if (IsOwnTrayEntry(app))
         {
-            btnGrid.Children.Add(BuildTrayMiniButton("\uE713", Loc.T("tray.sertachUISettings"), accent: true, danger: false, new Thickness(0, 0, 4, 0), () =>
+            btnGrid.Children.Add(BuildTrayMiniButton("\uE713", Loc.T("common.settings"), accent: true, danger: false, new Thickness(0, 0, 4, 0), () =>
             {
                 CloseFlyout();
                 _controller.OpenSettingsWindow(0);
-            }));
-            btnGrid.Children.Add(BuildTrayMiniButton(null, Loc.T("tray.exitRestore"), accent: false, danger: true, new Thickness(4, 0, 0, 0), () =>
+            }, toolTip: Loc.T("tray.sertachUISettings")));
+            btnGrid.Children.Add(BuildTrayMiniButton("\uE7E8", Loc.T("settings.about.exitBtn"), accent: false, danger: true, new Thickness(4, 0, 0, 0), () =>
             {
                 CloseFlyout();
                 _controller.RequestShutdown();
-            }));
+            }, toolTip: Loc.T("tray.exitRestore")));
         }
         else
         {
@@ -2755,7 +2937,7 @@ public partial class StatusFlyoutWindow : Window
         };
     }
 
-    private UIElement BuildTrayMiniButton(string? glyph, string label, bool accent, bool danger, Thickness margin, Action onClick)
+    private UIElement BuildTrayMiniButton(string? glyph, string label, bool accent, bool danger, Thickness margin, Action onClick, string? toolTip = null)
     {
         var idleBg = accent
             ? new SolidColorBrush(_isDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0))
@@ -2774,25 +2956,29 @@ public partial class StatusFlyoutWindow : Window
             ? Brushes.White
             : PrimaryBrush();
 
-        var inner = new StackPanel
+        var inner = new Grid
         {
-            Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        inner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        inner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
         if (!string.IsNullOrEmpty(glyph))
         {
-            inner.Children.Add(new TextBlock
+            var icon = new TextBlock
             {
                 Text = glyph,
                 FontFamily = FluentIconFont,
-                FontSize = danger ? 10.5 : 12,
+                FontSize = danger ? 11 : 12,
                 Foreground = fg,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 6, 0),
-            });
+            };
+            Grid.SetColumn(icon, 0);
+            inner.Children.Add(icon);
         }
-        inner.Children.Add(new TextBlock
+        var text = new TextBlock
         {
             Text = label,
             FontFamily = UiFont,
@@ -2800,16 +2986,22 @@ public partial class StatusFlyoutWindow : Window
             FontWeight = FontWeights.SemiBold,
             Foreground = fg,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(text, 1);
+        inner.Children.Add(text);
 
         var box = new Border
         {
             Height = 31,
             CornerRadius = new CornerRadius(6),
             Margin = margin,
+            Padding = new Thickness(8, 0, 8, 0),
             Background = idleBg,
             BorderThickness = new Thickness(1),
             BorderBrush = borderBrush,
+            ClipToBounds = true,
             Child = inner,
         };
         var btn = new Button
@@ -2819,6 +3011,7 @@ public partial class StatusFlyoutWindow : Window
             BorderThickness = new Thickness(0),
             Padding = new Thickness(0),
             Cursor = Cursors.Hand,
+            ToolTip = toolTip ?? label,
             Style = CleanButtonStyle,
         };
         btn.MouseEnter += (_, _) => box.Background = hoverBg;
@@ -3145,8 +3338,12 @@ public partial class StatusFlyoutWindow : Window
     {
         _wifiPasswordBox?.Clear();
         _wifiPasswordBox = null;
+        _wifiPasswordPlainBox?.Clear();
+        _wifiPasswordPlainBox = null;
         _wifiPassword = string.Empty;
         _wifiPasswordSsid = null;
+        _wifiPasswordVisible = false;
+        _wifiForcePasswordSsid = null;
     }
 
     private static string GetWifiGlyph(int bars, bool connected)

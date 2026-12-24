@@ -172,29 +172,6 @@ internal static class Loc
         return result;
     }
 
-    public static UiLocaleBundleDto GetUiBundle()
-    {
-        EnsureInitialized();
-        lock (Sync)
-        {
-            var merged = new Dictionary<string, string>(_fallbackStrings, StringComparer.Ordinal);
-            foreach (var kv in _activeStrings)
-            {
-                if (!string.IsNullOrEmpty(kv.Value))
-                {
-                    merged[kv.Key] = kv.Value;
-                }
-            }
-            return new UiLocaleBundleDto
-            {
-                Code = _activeMeta.Code,
-                Culture = _activeMeta.Culture,
-                IsRtl = _activeMeta.IsRtl,
-                Strings = merged,
-            };
-        }
-    }
-
     public static string GetSystemAutoDisplayName()
     {
         EnsureInitialized();

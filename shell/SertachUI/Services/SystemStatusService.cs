@@ -21,6 +21,17 @@ internal sealed record WifiNetworkInfo(
     uint CipherAlgorithm,
     bool HasProfile);
 
+public enum WifiConnectStatus
+{
+    Connected,
+    InvalidPasswordLength,
+    ProfileWriteFailed,
+    AuthFailed,
+    Failed,
+}
+
+public sealed record WifiConnectResult(WifiConnectStatus Status, uint ReasonCode = 0);
+
 /// <summary>
 /// Reads live Windows system metrics: Core Audio volume/mute, real Battery status,
 /// WlanAPI Wi-Fi / Ethernet state, keyboard layout, screen brightness, and fullscreen app detection.
@@ -633,23 +644,414 @@ internal sealed class SystemStatusService : IDisposable
         }
     }
 
+    public bool IsWifiPasswordValid(WifiNetworkInfo network, string password) =>
+        ValidateWifiPassword(network, password, out _);
+
     public bool ConnectWifiWithPassword(WifiNetworkInfo network, string password, bool autoConnect)
     {
         string? authentication = GetWifiAuthenticationName(network.AuthAlgorithm);
-        if (authentication is null || _wlanHandle == IntPtr.Zero && !TryOpenWlanHandle())
+        if (authentication is null || (_wlanHandle == IntPtr.Zero && !TryOpenWlanHandle()))
         {
             return false;
         }
 
         string encryption = GetWifiEncryptionName(network.CipherAlgorithm, network.AuthAlgorithm);
-        bool needsKey = network.AuthAlgorithm is 2 or 4 or 7 or 9 || encryption == "WEP";
-        if (needsKey && string.IsNullOrEmpty(password))
+        if (!ValidateWifiPassword(network, password, out string keyType))
         {
             return false;
         }
 
-        string keyType = encryption == "WEP" ? "networkKey" : "passPhrase";
-        string sharedKey = needsKey
+        string profileName = (network.HasProfile && !string.IsNullOrWhiteSpace(network.ProfileName))
+            ? network.ProfileName
+            : network.Ssid;
+        string profileXml = BuildWifiProfileXml(network.Ssid, profileName, authentication, encryption, keyType, password, autoConnect);
+
+        if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+            if (header.dwNumberOfItems == 0) return false;
+            var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
+                listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
+            Guid guid = info.InterfaceGuid;
+            if (SetWifiProfile(_wlanHandle, ref guid, network.Ssid, profileXml, out _) != 0)
+            {
+                return false;
+            }
+
+            var connParams = new Win32Native.WLAN_CONNECTION_PARAMETERS
+            {
+                wlanConnectionMode = 0,
+                strProfile = profileName,
+                pDot11Ssid = IntPtr.Zero,
+                pDesiredBssidList = IntPtr.Zero,
+                dot11BssType = 3,
+                dwFlags = 0,
+            };
+            uint result = Win32Native.WlanConnect(_wlanHandle, ref guid, ref connParams, IntPtr.Zero);
+            InvalidateNetworkCache();
+            return result == 0;
+        }
+        finally
+        {
+            Win32Native.WlanFreeMemory(listPtr);
+        }
+    }
+
+    public Task<WifiConnectResult> ConnectWifiAndWaitAsync(
+        WifiNetworkInfo network,
+        string? password,
+        bool autoConnect,
+        CancellationToken ct = default)
+    {
+        return Task.Run(async () =>
+        {
+            bool writingProfile = !string.IsNullOrEmpty(password) || (!network.HasProfile && !network.Secured);
+            string? authentication = null;
+            string encryption = string.Empty;
+            string keyType = string.Empty;
+
+            if (writingProfile)
+            {
+                authentication = GetWifiAuthenticationName(network.AuthAlgorithm);
+                if (authentication is null)
+                {
+                    return new WifiConnectResult(WifiConnectStatus.Failed);
+                }
+
+                encryption = GetWifiEncryptionName(network.CipherAlgorithm, network.AuthAlgorithm);
+                if (!ValidateWifiPassword(network, password ?? string.Empty, out keyType))
+                {
+                    return new WifiConnectResult(WifiConnectStatus.InvalidPasswordLength);
+                }
+            }
+
+            if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out IntPtr clientHandle) != 0 || clientHandle == IntPtr.Zero)
+            {
+                return new WifiConnectResult(WifiConnectStatus.Failed);
+            }
+
+            Win32Native.WLAN_NOTIFICATION_CALLBACK? callback = null;
+            bool notificationsRegistered = false;
+            bool createdNewProfile = false;
+            bool connected = false;
+            Guid guid = Guid.Empty;
+            string profileName = (network.HasProfile && !string.IsNullOrWhiteSpace(network.ProfileName))
+                ? network.ProfileName
+                : network.Ssid;
+
+            try
+            {
+                if (Win32Native.WlanEnumInterfaces(clientHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+                {
+                    return new WifiConnectResult(WifiConnectStatus.Failed);
+                }
+
+                try
+                {
+                    var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+                    if (header.dwNumberOfItems == 0)
+                    {
+                        return new WifiConnectResult(WifiConnectStatus.Failed);
+                    }
+                    var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
+                        listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
+                    guid = info.InterfaceGuid;
+                }
+                finally
+                {
+                    Win32Native.WlanFreeMemory(listPtr);
+                }
+
+                if (writingProfile)
+                {
+                    string profileXml = BuildWifiProfileXml(
+                        network.Ssid,
+                        profileName,
+                        authentication!,
+                        encryption,
+                        keyType,
+                        password ?? string.Empty,
+                        autoConnect);
+                    uint setErr = SetWifiProfile(clientHandle, ref guid, network.Ssid, profileXml, out uint setReason);
+                    if (setErr != 0)
+                    {
+                        return new WifiConnectResult(WifiConnectStatus.ProfileWriteFailed, setReason != 0 ? setReason : setErr);
+                    }
+                    createdNewProfile = !network.HasProfile;
+                }
+
+                var tcs = new TaskCompletionSource<(bool Success, uint ReasonCode)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int minConnDataSize = Marshal.SizeOf<Win32Native.WLAN_CONNECTION_NOTIFICATION_DATA>();
+
+                callback = (ref Win32Native.WLAN_NOTIFICATION_DATA data, IntPtr _) =>
+                {
+                    if (data.NotificationSource != Win32Native.WLAN_NOTIFICATION_SOURCE_ACM
+                        || data.InterfaceGuid != guid
+                        || data.pData == IntPtr.Zero
+                        || (data.NotificationCode != Win32Native.WLAN_NOTIFICATION_ACM_CONNECTION_COMPLETE
+                            && data.NotificationCode != Win32Native.WLAN_NOTIFICATION_ACM_CONNECTION_ATTEMPT_FAIL)
+                        || data.dwDataSize < (uint)minConnDataSize)
+                    {
+                        return;
+                    }
+
+                    var connData = Marshal.PtrToStructure<Win32Native.WLAN_CONNECTION_NOTIFICATION_DATA>(data.pData);
+                    string eventSsid = string.Empty;
+                    if (connData.dot11Ssid.ucSSID != null && connData.dot11Ssid.uSSIDLength > 0)
+                    {
+                        int ssidLen = (int)Math.Min(connData.dot11Ssid.uSSIDLength, (uint)Math.Min(32, connData.dot11Ssid.ucSSID.Length));
+                        eventSsid = Encoding.UTF8.GetString(connData.dot11Ssid.ucSSID, 0, ssidLen);
+                    }
+
+                    bool matched = string.Equals(connData.strProfileName?.Trim(), profileName, StringComparison.OrdinalIgnoreCase)
+                        || (!string.IsNullOrEmpty(eventSsid) && string.Equals(eventSsid, network.Ssid, StringComparison.OrdinalIgnoreCase));
+                    if (!matched) return;
+
+                    if (data.NotificationCode == Win32Native.WLAN_NOTIFICATION_ACM_CONNECTION_COMPLETE)
+                    {
+                        tcs.TrySetResult((connData.wlanReasonCode == 0, connData.wlanReasonCode));
+                    }
+                    else
+                    {
+                        tcs.TrySetResult((false, connData.wlanReasonCode != 0 ? connData.wlanReasonCode : 1u));
+                    }
+                };
+
+                uint regErr = Win32Native.WlanRegisterNotification(
+                    clientHandle,
+                    Win32Native.WLAN_NOTIFICATION_SOURCE_ACM,
+                    false,
+                    callback,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    out _);
+                notificationsRegistered = regErr == 0;
+
+                var connParams = new Win32Native.WLAN_CONNECTION_PARAMETERS
+                {
+                    wlanConnectionMode = 0,
+                    strProfile = profileName,
+                    pDot11Ssid = IntPtr.Zero,
+                    pDesiredBssidList = IntPtr.Zero,
+                    dot11BssType = 3,
+                    dwFlags = 0,
+                };
+                uint connectRes = Win32Native.WlanConnect(clientHandle, ref guid, ref connParams, IntPtr.Zero);
+                if (connectRes != 0)
+                {
+                    ShellLogger.Info($"Wi-Fi WlanConnect failed for '{network.Ssid}': err={connectRes}");
+                    return new WifiConnectResult(WifiConnectStatus.Failed, connectRes);
+                }
+
+                uint reasonCode = 0;
+                if (notificationsRegistered)
+                {
+                    Task delayTask = Task.Delay(TimeSpan.FromSeconds(18), ct);
+                    Task finished = await Task.WhenAny(tcs.Task, delayTask).ConfigureAwait(false);
+                    if (finished == tcs.Task)
+                    {
+                        (connected, reasonCode) = await tcs.Task.ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        InvalidateNetworkCache();
+                        var fallbackNet = GetAvailableWifiNetworks()
+                            .FirstOrDefault(c => string.Equals(c.Ssid, network.Ssid, StringComparison.OrdinalIgnoreCase));
+                        connected = fallbackNet?.Connected == true;
+                    }
+                }
+                else
+                {
+                    for (int attempt = 0; attempt < 36 && !ct.IsCancellationRequested; attempt++)
+                    {
+                        await Task.Delay(500, ct).ConfigureAwait(false);
+                        InvalidateNetworkCache();
+                        var polled = GetAvailableWifiNetworks()
+                            .FirstOrDefault(c => string.Equals(c.Ssid, network.Ssid, StringComparison.OrdinalIgnoreCase));
+                        if (polled?.Connected == true)
+                        {
+                            connected = true;
+                            break;
+                        }
+                    }
+                }
+
+                InvalidateNetworkCache();
+                if (connected)
+                {
+                    return new WifiConnectResult(WifiConnectStatus.Connected);
+                }
+
+                ShellLogger.Info($"Wi-Fi connect failed for '{network.Ssid}': reason=0x{reasonCode:X}");
+                return new WifiConnectResult(
+                    network.Secured ? WifiConnectStatus.AuthFailed : WifiConnectStatus.Failed,
+                    reasonCode);
+            }
+            catch (OperationCanceledException)
+            {
+                InvalidateNetworkCache();
+                return new WifiConnectResult(WifiConnectStatus.Failed);
+            }
+            catch (Exception ex)
+            {
+                ShellLogger.Error($"Wi-Fi ConnectWifiAndWaitAsync failed for '{network.Ssid}'", ex);
+                InvalidateNetworkCache();
+                return new WifiConnectResult(WifiConnectStatus.Failed);
+            }
+            finally
+            {
+                if (!connected && createdNewProfile && guid != Guid.Empty)
+                {
+                    DeleteWifiProfile(clientHandle, guid, profileName);
+                }
+
+                if (notificationsRegistered)
+                {
+                    Win32Native.WlanRegisterNotification(
+                        clientHandle,
+                        Win32Native.WLAN_NOTIFICATION_SOURCE_NONE,
+                        false,
+                        null,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        out _);
+                }
+
+                GC.KeepAlive(callback);
+                Win32Native.WlanCloseHandle(clientHandle, IntPtr.Zero);
+            }
+        }, ct);
+    }
+
+    public bool DeleteWifiProfile(string profileName)
+    {
+        if (string.IsNullOrWhiteSpace(profileName)) return false;
+        try
+        {
+            if (_wlanHandle == IntPtr.Zero && !TryOpenWlanHandle()) return false;
+            if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+                if (header.dwNumberOfItems == 0) return false;
+                var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
+                    listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
+                Guid guid = info.InterfaceGuid;
+                return DeleteWifiProfile(_wlanHandle, guid, profileName);
+            }
+            finally
+            {
+                Win32Native.WlanFreeMemory(listPtr);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool DeleteWifiProfile(IntPtr handle, Guid interfaceGuid, string profileName)
+    {
+        const uint ERROR_NOT_FOUND = 1168;
+        uint res = Win32Native.WlanDeleteProfile(handle, ref interfaceGuid, profileName, IntPtr.Zero);
+        if (res != 0 && res != ERROR_NOT_FOUND)
+        {
+            ShellLogger.Error($"WlanDeleteProfile failed for '{profileName}': err={res}");
+            return false;
+        }
+        return res == 0;
+    }
+
+    private static uint SetWifiProfile(IntPtr handle, ref Guid guid, string ssid, string profileXml, out uint reasonCode)
+    {
+        const uint ERROR_ACCESS_DENIED = 5;
+        uint setRes = Win32Native.WlanSetProfile(handle, ref guid, 0, profileXml, null, true, IntPtr.Zero, out reasonCode);
+        if (setRes == ERROR_ACCESS_DENIED)
+        {
+            setRes = Win32Native.WlanSetProfile(handle, ref guid, Win32Native.WLAN_PROFILE_USER, profileXml, null, true, IntPtr.Zero, out reasonCode);
+        }
+
+        if (setRes != 0)
+        {
+            ShellLogger.Error($"WlanSetProfile failed for '{ssid}': err={setRes}, reason=0x{reasonCode:X}");
+        }
+        return setRes;
+    }
+
+    private static bool ValidateWifiPassword(WifiNetworkInfo network, string password, out string keyType)
+    {
+        string encryption = GetWifiEncryptionName(network.CipherAlgorithm, network.AuthAlgorithm);
+        bool needsKey = network.Secured && (network.AuthAlgorithm is 2 or 4 or 7 or 9 || encryption == "WEP");
+        if (!needsKey)
+        {
+            keyType = string.Empty;
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(password))
+        {
+            keyType = string.Empty;
+            return false;
+        }
+
+        if (encryption == "WEP")
+        {
+            keyType = "networkKey";
+            return (password.Length is 5 or 13 && IsAsciiPrintable(password))
+                || (password.Length is 10 or 26 && IsHexString(password));
+        }
+
+        if (password.Length == 64 && IsHexString(password))
+        {
+            keyType = "networkKey";
+            return true;
+        }
+
+        if (password.Length is >= 8 and <= 63 && IsAsciiPrintable(password))
+        {
+            keyType = "passPhrase";
+            return true;
+        }
+
+        keyType = string.Empty;
+        return false;
+    }
+
+    private static bool IsAsciiPrintable(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c < 0x20 || c > 0x7E) return false;
+        }
+        return true;
+    }
+
+    private static bool IsHexString(string value)
+    {
+        foreach (char c in value)
+        {
+            if (!Uri.IsHexDigit(c)) return false;
+        }
+        return true;
+    }
+
+    private static string BuildWifiProfileXml(
+        string ssid,
+        string profileName,
+        string authentication,
+        string encryption,
+        string keyType,
+        string password,
+        bool autoConnect)
+    {
+        string sharedKey = !string.IsNullOrEmpty(keyType)
             ? $"""
                <sharedKey>
                  <keyType>{keyType}</keyType>
@@ -658,12 +1060,11 @@ internal sealed class SystemStatusService : IDisposable
                </sharedKey>
                """
             : string.Empty;
-        string ssidHex = Convert.ToHexString(Encoding.UTF8.GetBytes(network.Ssid));
-        string escapedSsid = SecurityElement.Escape(network.Ssid) ?? string.Empty;
-        string profileName = network.HasProfile ? network.ProfileName : network.Ssid;
-        string profileXml = $"""
+        string ssidHex = Convert.ToHexString(Encoding.UTF8.GetBytes(ssid));
+        string escapedSsid = SecurityElement.Escape(ssid) ?? string.Empty;
+        return $"""
             <?xml version="1.0"?>
-            <WLANProfile xmlns="https://www.microsoft.com/networking/WLAN/profile/v1">
+            <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
               <name>{SecurityElement.Escape(profileName)}</name>
               <SSIDConfig>
                 <SSID>
@@ -686,41 +1087,6 @@ internal sealed class SystemStatusService : IDisposable
               </MSM>
             </WLANProfile>
             """;
-
-        if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
-        {
-            return false;
-        }
-
-        try
-        {
-            var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
-            if (header.dwNumberOfItems == 0) return false;
-            var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
-                listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
-            Guid guid = info.InterfaceGuid;
-            if (Win32Native.WlanSetProfile(_wlanHandle, ref guid, Win32Native.WLAN_PROFILE_USER, profileXml, null, true, IntPtr.Zero, out _) != 0)
-            {
-                return false;
-            }
-
-            var connParams = new Win32Native.WLAN_CONNECTION_PARAMETERS
-            {
-                wlanConnectionMode = 0,
-                strProfile = profileName,
-                pDot11Ssid = IntPtr.Zero,
-                pDesiredBssidList = IntPtr.Zero,
-                dot11BssType = 3,
-                dwFlags = 0,
-            };
-            uint result = Win32Native.WlanConnect(_wlanHandle, ref guid, ref connParams, IntPtr.Zero);
-            InvalidateNetworkCache();
-            return result == 0;
-        }
-        finally
-        {
-            Win32Native.WlanFreeMemory(listPtr);
-        }
     }
 
     private bool TryOpenWlanHandle()
@@ -751,8 +1117,9 @@ internal sealed class SystemStatusService : IDisposable
 
     private static string GetWifiEncryptionName(uint cipherAlgorithm, uint authAlgorithm)
     {
-        if (authAlgorithm == 1 || cipherAlgorithm == 0) return "none";
+        if (cipherAlgorithm == 0) return "none";
         if (cipherAlgorithm is 1 or 5) return "WEP";
+        if (authAlgorithm == 1) return "none";
         if (cipherAlgorithm == 2) return "TKIP";
         if (cipherAlgorithm == 9) return "GCMP256";
         return "AES";

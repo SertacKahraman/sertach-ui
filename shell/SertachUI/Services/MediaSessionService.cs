@@ -21,14 +21,16 @@ internal sealed class MediaSessionService : IDisposable
     private GlobalSystemMediaTransportControlsSession? _currentSession;
     private string? _lastTrackKey;
     private string? _lastRawThumbHash;
-    private string? _cachedThumbnailDataUrl;
+    private string? _cachedThumbnailDataUrl = null;
     private byte[]? _cachedThumbnailPngBytes;
-    private string? _cachedSiteIconDataUrl;
+    private string? _cachedThumbnailHash;
+    private string? _cachedSiteIconDataUrl = null;
     private byte[]? _cachedSiteIconPngBytes;
     private string _cachedAccentHex = "#38BDF8";
     private int _refreshGeneration;
     private int _hdLookupGeneration;
     private CancellationTokenSource? _hdLookupCts;
+    private string? _activeHdLookupTrackKey;
     private bool _lastRawThumbWasBrowserLogo;
     private readonly Dictionary<string, (byte[] Bytes, string DataUrl, string AccentHex)> _hdArtworkCache = new(StringComparer.Ordinal);
     private readonly HashSet<string> _hdArtworkMissKeys = new(StringComparer.Ordinal);
@@ -184,6 +186,7 @@ internal sealed class MediaSessionService : IDisposable
             _lastRawThumbHash = null;
             _cachedThumbnailDataUrl = null;
             _cachedThumbnailPngBytes = null;
+            _cachedThumbnailHash = null;
             _cachedSiteIconDataUrl = null;
             _cachedSiteIconPngBytes = null;
             SetState(new MediaSessionDto());
@@ -296,7 +299,8 @@ internal sealed class MediaSessionService : IDisposable
         if (_hdArtworkCache.TryGetValue(trackKey, out var cachedHd))
         {
             _cachedThumbnailPngBytes = cachedHd.Bytes;
-            _cachedThumbnailDataUrl = cachedHd.DataUrl;
+            _cachedThumbnailHash = $"HD:{trackKey}";
+            _cachedThumbnailDataUrl = null;
             _cachedAccentHex = cachedHd.AccentHex;
             return;
         }
@@ -357,7 +361,8 @@ internal sealed class MediaSessionService : IDisposable
 
             _cachedAccentHex = accentHex;
             _cachedThumbnailPngBytes = outBytes;
-            _cachedThumbnailDataUrl = dataUrl;
+            _cachedThumbnailHash = hash;
+            _cachedThumbnailDataUrl = null;
             ShellLogger.Info($"MediaSessionService: artwork {srcW}x{srcH} -> {outW}x{outH} ({outBytes.Length} B)");
 
             if (isLowRes)
@@ -416,6 +421,7 @@ internal sealed class MediaSessionService : IDisposable
 
     private void CancelPendingHdLookup()
     {
+        _activeHdLookupTrackKey = null;
         if (_hdLookupCts != null)
         {
             try { _hdLookupCts.Cancel(); } catch { }
@@ -427,41 +433,97 @@ internal sealed class MediaSessionService : IDisposable
     private void TriggerHdArtworkUpgrade(string trackKey, string title, string artist, string? sourceAumid)
     {
         if (_disposed || _hdArtworkCache.ContainsKey(trackKey) || _hdArtworkMissKeys.Contains(trackKey)) return;
+        // Never cancel an already running HD artwork download for the SAME track when a low-res browser thumbnail arrives!
+        if (_hdLookupCts != null && !_hdLookupCts.IsCancellationRequested
+            && string.Equals(_activeHdLookupTrackKey, trackKey, StringComparison.Ordinal))
+        {
+            return;
+        }
 
         CancelPendingHdLookup();
         var cts = new CancellationTokenSource();
         _hdLookupCts = cts;
+        _activeHdLookupTrackKey = trackKey;
         int lookupGen = ++_hdLookupGeneration;
 
         _ = Task.Run(async () =>
         {
-            MediaArtworkResolution resolution = await MediaArtworkResolver.ResolveMediaArtworkAsync(
-                title,
-                artist,
-                sourceAumid,
-                cts.Token);
-
-            if (resolution.ArtworkBytes is not { Length: > 0 }
-                && resolution.SiteIconBytes is not { Length: > 0 })
-            {
-                if (!cts.IsCancellationRequested && !_disposed)
-                {
-                    await _dispatcher.InvokeAsync(() =>
-                    {
-                        if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
-                        _hdArtworkMissKeys.Add(trackKey);
-                    });
-                }
-                return;
-            }
-            if (cts.IsCancellationRequested || _disposed) return;
-
             try
             {
-                if (resolution.ArtworkBytes is { Length: > 0 } hdRaw)
-                {
-                    var processed = ProcessArtworkBytes(hdRaw, sharpenIfUpscaled: false);
+                MediaArtworkResolution resolution = await MediaArtworkResolver.ResolveMediaArtworkAsync(
+                    title,
+                    artist,
+                    sourceAumid,
+                    cts.Token);
 
+                if (resolution.ArtworkBytes is not { Length: > 0 }
+                    && resolution.SiteIconBytes is not { Length: > 0 })
+                {
+                    if (!cts.IsCancellationRequested && !_disposed)
+                    {
+                        await _dispatcher.InvokeAsync(() =>
+                        {
+                            if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
+                            _hdArtworkMissKeys.Add(trackKey);
+                        });
+                    }
+                    return;
+                }
+                if (cts.IsCancellationRequested || _disposed) return;
+
+                try
+                {
+                    if (resolution.ArtworkBytes is { Length: > 0 } hdRaw)
+                    {
+                        var processed = ProcessArtworkBytes(hdRaw, sharpenIfUpscaled: false);
+
+                        await _dispatcher.InvokeAsync(() =>
+                        {
+                            if (_disposed
+                                || lookupGen != _hdLookupGeneration
+                                || !string.Equals(_lastTrackKey, trackKey, StringComparison.Ordinal)
+                                || !Current.HasMedia)
+                            {
+                                return;
+                            }
+
+                            if (_hdArtworkCache.Count >= 48)
+                            {
+                                string oldestKey = _hdArtworkCache.Keys.First();
+                                _hdArtworkCache.Remove(oldestKey);
+                            }
+                            _hdArtworkCache[trackKey] = (processed.OutBytes, processed.DataUrl, processed.AccentHex);
+
+                            _cachedThumbnailPngBytes = processed.OutBytes;
+                            _cachedThumbnailHash = $"HD:{trackKey}";
+                            _cachedThumbnailDataUrl = null;
+                            _cachedSiteIconPngBytes = null;
+                            _cachedSiteIconDataUrl = null;
+                            _cachedAccentHex = processed.AccentHex;
+
+                            Current = new MediaSessionDto
+                            {
+                                HasMedia = Current.HasMedia,
+                                IsPlaying = Current.IsPlaying,
+                                Title = Current.Title,
+                                Artist = Current.Artist,
+                                SourceApp = Current.SourceApp,
+                                ThumbnailDataUrl = processed.DataUrl,
+                                SiteIconDataUrl = null,
+                                AccentHex = processed.AccentHex,
+                                PositionSeconds = Current.PositionSeconds,
+                                DurationSeconds = Current.DurationSeconds,
+                                CanSeek = Current.CanSeek,
+                            };
+
+                            ShellLogger.Info(
+                                $"MediaSessionService: HD artwork upgraded for '{title}' ({processed.SrcW}x{processed.SrcH} -> {processed.OutW}x{processed.OutH}, {processed.OutBytes.Length} B)");
+                            MediaChanged?.Invoke();
+                        });
+                        return;
+                    }
+
+                    var processedIcon = ProcessArtworkBytes(resolution.SiteIconBytes!, sharpenIfUpscaled: false, preserveTransparency: true);
                     await _dispatcher.InvokeAsync(() =>
                     {
                         if (_disposed
@@ -472,19 +534,23 @@ internal sealed class MediaSessionService : IDisposable
                             return;
                         }
 
-                        if (_hdArtworkCache.Count >= 48)
+                        string host = resolution.SiteHost ?? string.Empty;
+                        if (host.Length == 0) return;
+                        if (!_siteIconCache.TryGetValue(host, out var cachedIcon))
                         {
-                            string oldestKey = _hdArtworkCache.Keys.First();
-                            _hdArtworkCache.Remove(oldestKey);
+                            if (_siteIconCache.Count >= 64)
+                            {
+                                string oldestHost = _siteIconCache.Keys.First();
+                                _siteIconCache.Remove(oldestHost);
+                            }
+                            cachedIcon = (processedIcon.OutBytes, processedIcon.DataUrl);
+                            _siteIconCache[host] = cachedIcon;
                         }
-                        _hdArtworkCache[trackKey] = (processed.OutBytes, processed.DataUrl, processed.AccentHex);
 
-                        _cachedThumbnailPngBytes = processed.OutBytes;
-                        _cachedThumbnailDataUrl = processed.DataUrl;
-                        _cachedSiteIconPngBytes = null;
-                        _cachedSiteIconDataUrl = null;
-                        _cachedAccentHex = processed.AccentHex;
-
+                        _cachedSiteIconPngBytes = cachedIcon.Bytes;
+                        _cachedSiteIconDataUrl = cachedIcon.DataUrl;
+                        if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
+                        _hdArtworkMissKeys.Add(trackKey);
                         Current = new MediaSessionDto
                         {
                             HasMedia = Current.HasMedia,
@@ -492,71 +558,26 @@ internal sealed class MediaSessionService : IDisposable
                             Title = Current.Title,
                             Artist = Current.Artist,
                             SourceApp = Current.SourceApp,
-                            ThumbnailDataUrl = processed.DataUrl,
-                            SiteIconDataUrl = null,
-                            AccentHex = processed.AccentHex,
+                            ThumbnailDataUrl = Current.ThumbnailDataUrl,
+                            SiteIconDataUrl = cachedIcon.DataUrl,
+                            AccentHex = Current.AccentHex,
                             PositionSeconds = Current.PositionSeconds,
                             DurationSeconds = Current.DurationSeconds,
                             CanSeek = Current.CanSeek,
                         };
 
-                        ShellLogger.Info(
-                            $"MediaSessionService: HD artwork upgraded for '{title}' ({processed.SrcW}x{processed.SrcH} -> {processed.OutW}x{processed.OutH}, {processed.OutBytes.Length} B)");
+                        ShellLogger.Info($"MediaSessionService: resolved site icon for '{host}'");
                         MediaChanged?.Invoke();
                     });
-                    return;
                 }
-
-                var processedIcon = ProcessArtworkBytes(resolution.SiteIconBytes!, sharpenIfUpscaled: false);
-                await _dispatcher.InvokeAsync(() =>
+                catch (Exception ex)
                 {
-                    if (_disposed
-                        || lookupGen != _hdLookupGeneration
-                        || !string.Equals(_lastTrackKey, trackKey, StringComparison.Ordinal)
-                        || !Current.HasMedia)
-                    {
-                        return;
-                    }
-
-                    string host = resolution.SiteHost ?? string.Empty;
-                    if (host.Length == 0) return;
-                    if (!_siteIconCache.TryGetValue(host, out var cachedIcon))
-                    {
-                        if (_siteIconCache.Count >= 64)
-                        {
-                            string oldestHost = _siteIconCache.Keys.First();
-                            _siteIconCache.Remove(oldestHost);
-                        }
-                        cachedIcon = (processedIcon.OutBytes, processedIcon.DataUrl);
-                        _siteIconCache[host] = cachedIcon;
-                    }
-
-                    _cachedSiteIconPngBytes = cachedIcon.Bytes;
-                    _cachedSiteIconDataUrl = cachedIcon.DataUrl;
-                    if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
-                    _hdArtworkMissKeys.Add(trackKey);
-                    Current = new MediaSessionDto
-                    {
-                        HasMedia = Current.HasMedia,
-                        IsPlaying = Current.IsPlaying,
-                        Title = Current.Title,
-                        Artist = Current.Artist,
-                        SourceApp = Current.SourceApp,
-                        ThumbnailDataUrl = Current.ThumbnailDataUrl,
-                        SiteIconDataUrl = cachedIcon.DataUrl,
-                        AccentHex = Current.AccentHex,
-                        PositionSeconds = Current.PositionSeconds,
-                        DurationSeconds = Current.DurationSeconds,
-                        CanSeek = Current.CanSeek,
-                    };
-
-                    ShellLogger.Info($"MediaSessionService: resolved site icon for '{host}'");
-                    MediaChanged?.Invoke();
-                });
+                    ShellLogger.Error($"MediaSessionService HD artwork decode failed for '{title}'", ex);
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                ShellLogger.Error($"MediaSessionService HD artwork decode failed for '{title}'", ex);
+                if (lookupGen == _hdLookupGeneration) _activeHdLookupTrackKey = null;
             }
         }, cts.Token);
     }
@@ -605,28 +626,28 @@ internal sealed class MediaSessionService : IDisposable
     }
 
     private static (byte[] OutBytes, string DataUrl, string AccentHex, int SrcW, int SrcH, int OutW, int OutH, bool IsLowRes)
-        ProcessArtworkBytes(byte[] rawBytes, bool sharpenIfUpscaled)
+        ProcessArtworkBytes(byte[] rawBytes, bool sharpenIfUpscaled, bool preserveTransparency = false)
     {
         using var srcBmp = DecodeToBitmap(rawBytes);
         string accentHex = ExtractVibrantAccent(srcBmp);
 
-        Rectangle? trimRect = TryGetTrimmedLetterboxRect(srcBmp);
+        Rectangle? trimRect = preserveTransparency ? null : TryGetTrimmedLetterboxRect(srcBmp);
         Rectangle cropRect = trimRect ?? new Rectangle(0, 0, srcBmp.Width, srcBmp.Height);
-        bool isLowRes = Math.Min(cropRect.Width, cropRect.Height) < 260;
+        bool isLowRes = Math.Min(cropRect.Width, cropRect.Height) < 320;
 
-        const int MaxEdge = 640;
-        const int UpscaleTargetLongEdge = 480;
+        int maxEdge = preserveTransparency ? 128 : 960;
+        const int UpscaleTargetLongEdge = 640;
         int outW = cropRect.Width;
         int outH = cropRect.Height;
         bool didUpscale = false;
 
-        if (Math.Max(outW, outH) > MaxEdge)
+        if (Math.Max(outW, outH) > maxEdge)
         {
-            double scale = (double)MaxEdge / Math.Max(outW, outH);
+            double scale = (double)maxEdge / Math.Max(outW, outH);
             outW = Math.Max(1, (int)Math.Round(outW * scale));
             outH = Math.Max(1, (int)Math.Round(outH * scale));
         }
-        else if (sharpenIfUpscaled && isLowRes && Math.Max(outW, outH) < UpscaleTargetLongEdge)
+        else if (!preserveTransparency && sharpenIfUpscaled && isLowRes && Math.Max(outW, outH) < UpscaleTargetLongEdge)
         {
             double scale = (double)UpscaleTargetLongEdge / Math.Max(outW, outH);
             outW = Math.Max(1, (int)Math.Round(outW * scale));
@@ -638,10 +659,20 @@ internal sealed class MediaSessionService : IDisposable
         byte[] outBytes;
         string outMime;
 
-        if (trimRect == null
+        if (preserveTransparency
+            && rawMime == "image/png"
+            && srcBmp.Width <= maxEdge
+            && srcBmp.Height <= maxEdge
+            && rawBytes.Length <= 150_000)
+        {
+            outBytes = rawBytes;
+            outMime = "image/png";
+        }
+        else if (!preserveTransparency
+            && trimRect == null
             && !didUpscale
-            && srcBmp.Width <= MaxEdge
-            && srcBmp.Height <= MaxEdge
+            && srcBmp.Width <= maxEdge
+            && srcBmp.Height <= maxEdge
             && rawBytes.Length <= 350_000
             && rawMime != null)
         {
@@ -657,6 +688,10 @@ internal sealed class MediaSessionService : IDisposable
                 gfx.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 gfx.SmoothingMode = SmoothingMode.HighQuality;
                 gfx.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                if (preserveTransparency)
+                {
+                    gfx.Clear(Color.Transparent);
+                }
                 gfx.DrawImage(
                     srcBmp,
                     new Rectangle(0, 0, outW, outH),
@@ -666,14 +701,24 @@ internal sealed class MediaSessionService : IDisposable
 
             if (didUpscale)
             {
-                ApplyGentleUnsharpMask(outputBmp, amount: 0.42);
+                ApplyGentleUnsharpMask(outputBmp, amount: 0.48);
             }
 
-            (outBytes, outMime) = EncodeHighQualityArtwork(outputBmp);
+            if (preserveTransparency)
+            {
+                using var ms = new MemoryStream();
+                outputBmp.Save(ms, ImageFormat.Png);
+                outBytes = ms.ToArray();
+                outMime = "image/png";
+            }
+            else
+            {
+                (outBytes, outMime) = EncodeHighQualityArtwork(outputBmp);
+            }
         }
 
-        string dataUrl = $"data:{outMime};base64,{Convert.ToBase64String(outBytes)}";
-        return (outBytes, dataUrl, accentHex, srcBmp.Width, srcBmp.Height, outW, outH, isLowRes);
+            string dataUrl = string.Empty;
+            return (outBytes, dataUrl, accentHex, srcBmp.Width, srcBmp.Height, outW, outH, isLowRes);
     }
 
     private static void ApplyGentleUnsharpMask(Bitmap bmp, double amount)
@@ -848,16 +893,20 @@ internal sealed class MediaSessionService : IDisposable
         }
     }
 
+    private string? _lastReportedThumbHash;
+    private int _lastReportedSiteLen;
+
     private void SetState(MediaSessionDto next)
     {
+        int siteLen = _cachedSiteIconPngBytes?.Length ?? 0;
         bool changed =
             Current.HasMedia != next.HasMedia
             || Current.IsPlaying != next.IsPlaying
             || Current.Title != next.Title
             || Current.Artist != next.Artist
             || Current.SourceApp != next.SourceApp
-            || Current.ThumbnailDataUrl != next.ThumbnailDataUrl
-            || Current.SiteIconDataUrl != next.SiteIconDataUrl
+            || _lastReportedThumbHash != _cachedThumbnailHash
+            || _lastReportedSiteLen != siteLen
             || Current.AccentHex != next.AccentHex
             || Current.CanSeek != next.CanSeek
             || Math.Abs(Current.PositionSeconds - next.PositionSeconds) >= 0.5
@@ -866,6 +915,8 @@ internal sealed class MediaSessionService : IDisposable
         Current = next;
         if (changed)
         {
+            _lastReportedThumbHash = _cachedThumbnailHash;
+            _lastReportedSiteLen = siteLen;
             MediaChanged?.Invoke();
         }
     }
@@ -965,7 +1016,7 @@ internal sealed class MediaSessionService : IDisposable
         if (jpegCodec != null)
         {
             using var encParams = new EncoderParameters(1);
-            encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 94L);
+            encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
             bmp.Save(ms, jpegCodec, encParams);
             return (ms.ToArray(), "image/jpeg");
         }

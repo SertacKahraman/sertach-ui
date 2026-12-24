@@ -21,19 +21,21 @@
     <PublishTrimmed>false</PublishTrimmed>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3240.44" />
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\SertachUI.ico" />
+    <Resource Include="Assets\sertach-ui-logo-white.png" />
+    <Resource Include="Assets\sertach-ui-logo-black.png" />
     <EmbeddedResource Include="Locales\**\*.json">
       <LogicalName>SertachUI.Locales.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="..\..\ui\dist\**\*">
-      <LogicalName>SertachUI.Ui.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
     <Content Update="**\*.xml" CopyToPublishDirectory="Never" />
   </ItemGroup>

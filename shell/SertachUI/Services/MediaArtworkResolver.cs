@@ -30,7 +30,7 @@ internal static partial class MediaArtworkResolver
 
     private static readonly HttpClient Http = CreateHttpClient();
     private static readonly HttpClient FaviconHttp = CreateFaviconHttpClient();
-    private const int MaxFaviconBytes = 32 * 1024;
+    private const int MaxFaviconBytes = 128 * 1024;
     private static readonly object SiteIconCacheLock = new();
     private static readonly Dictionary<string, byte[]?> SiteIconCache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -139,25 +139,99 @@ internal static partial class MediaArtworkResolver
         return new(null, null, null);
     }
 
-    private static async Task<MediaArtworkResolution> ResolveSiteIconAsync(string tabUrl, CancellationToken ct)
+    private static bool IsSafeFaviconUri(Uri uri, out string host)
     {
-        if (!Uri.TryCreate(tabUrl, UriKind.Absolute, out Uri? uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        host = string.Empty;
+        if ((uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
             || Uri.CheckHostName(uri.Host) != UriHostNameType.Dns
             || !uri.Host.Contains('.'))
         {
-            return new(null, null, null);
+            return false;
         }
 
-        string host = uri.IdnHost.ToLowerInvariant();
-        if (host.EndsWith(".localhost", StringComparison.Ordinal)
-            || host.EndsWith(".local", StringComparison.Ordinal)
-            || host.EndsWith(".internal", StringComparison.Ordinal)
-            || host.EndsWith(".test", StringComparison.Ordinal)
-            || host.EndsWith(".invalid", StringComparison.Ordinal)
-            || host.EndsWith(".lan", StringComparison.Ordinal)
-            || host.EndsWith(".onion", StringComparison.Ordinal)
-            || host.EndsWith(".home.arpa", StringComparison.Ordinal))
+        string normalized = uri.IdnHost.ToLowerInvariant();
+        if (normalized.EndsWith(".localhost", StringComparison.Ordinal)
+            || normalized.EndsWith(".local", StringComparison.Ordinal)
+            || normalized.EndsWith(".internal", StringComparison.Ordinal)
+            || normalized.EndsWith(".test", StringComparison.Ordinal)
+            || normalized.EndsWith(".invalid", StringComparison.Ordinal)
+            || normalized.EndsWith(".lan", StringComparison.Ordinal)
+            || normalized.EndsWith(".onion", StringComparison.Ordinal)
+            || normalized.EndsWith(".home.arpa", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        host = normalized;
+        return true;
+    }
+
+    private static async Task<byte[]?> TryDownloadFaviconWithSafeRedirectsAsync(Uri startUri, CancellationToken ct)
+    {
+        Uri currentUri = startUri;
+        for (int hop = 0; hop <= 3; hop++)
+        {
+            if (ct.IsCancellationRequested || !IsSafeFaviconUri(currentUri, out string hopHost))
+            {
+                return null;
+            }
+
+            if (!await IsPublicHostAsync(hopHost, ct))
+            {
+                return null;
+            }
+
+            using HttpResponseMessage response = await FaviconHttp.GetAsync(
+                currentUri,
+                HttpCompletionOption.ResponseHeadersRead,
+                ct);
+
+            if (response.StatusCode is HttpStatusCode.MovedPermanently
+                or HttpStatusCode.Found
+                or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect
+                or HttpStatusCode.PermanentRedirect)
+            {
+                Uri? location = response.Headers.Location;
+                if (location == null || !Uri.TryCreate(currentUri, location, out Uri? nextUri))
+                {
+                    return null;
+                }
+                currentUri = nextUri;
+                continue;
+            }
+
+            if (!response.IsSuccessStatusCode
+                || (response.Content.Headers.ContentLength is not null
+                    && response.Content.Headers.ContentLength > MaxFaviconBytes))
+            {
+                return null;
+            }
+
+            await using Stream stream = await response.Content.ReadAsStreamAsync(ct);
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(chunk.AsMemory(), ct)) > 0)
+            {
+                if (buffer.Length + read > MaxFaviconBytes)
+                {
+                    return null;
+                }
+                buffer.Write(chunk, 0, read);
+            }
+
+            byte[] candidate = buffer.ToArray();
+            return IsSupportedFavicon(candidate) ? candidate : null;
+        }
+
+        return null;
+    }
+
+    private static async Task<MediaArtworkResolution> ResolveSiteIconAsync(string tabUrl, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(tabUrl, UriKind.Absolute, out Uri? uri)
+            || !IsSafeFaviconUri(uri, out string host))
         {
             return new(null, null, null);
         }
@@ -173,37 +247,13 @@ internal static partial class MediaArtworkResolver
         byte[]? iconBytes = null;
         try
         {
-            if (await IsPublicHostAsync(host, ct))
-            {
-                string faviconUrl = $"{uri.GetLeftPart(UriPartial.Authority).TrimEnd('/')}/favicon.ico";
-                using HttpResponseMessage response = await FaviconHttp.GetAsync(
-                    faviconUrl,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    ct);
-                if (response.IsSuccessStatusCode
-                    && (response.Content.Headers.ContentLength is null
-                        || response.Content.Headers.ContentLength <= MaxFaviconBytes))
-                {
-                    await using Stream stream = await response.Content.ReadAsStreamAsync(ct);
-                    using var buffer = new MemoryStream();
-                    byte[] chunk = new byte[4096];
-                    int read;
-                    while ((read = await stream.ReadAsync(chunk.AsMemory(), ct)) > 0)
-                    {
-                        if (buffer.Length + read > MaxFaviconBytes)
-                        {
-                            buffer.SetLength(0);
-                            break;
-                        }
-                        buffer.Write(chunk, 0, read);
-                    }
+            var faviconUri = new Uri($"{uri.GetLeftPart(UriPartial.Authority).TrimEnd('/')}/favicon.ico");
+            iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(faviconUri, ct);
 
-                    byte[] candidate = buffer.ToArray();
-                    if (IsSupportedFavicon(candidate))
-                    {
-                        iconBytes = candidate;
-                    }
-                }
+            if (iconBytes == null && !ct.IsCancellationRequested)
+            {
+                var fallbackUri = new Uri($"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(host)}&sz=128");
+                iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(fallbackUri, ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -660,8 +710,13 @@ internal static partial class MediaArtworkResolver
                         {
                             if (string.Equals(kind, "song", StringComparison.OrdinalIgnoreCase))
                             {
-                                string art600 = art100.Replace("100x100bb", "600x600bb", StringComparison.OrdinalIgnoreCase);
-                                byte[]? img = await TryDownloadImageAsync(art600, minBytes: 4000, ct);
+                                string art800 = art100.Replace("100x100bb", "800x800bb", StringComparison.OrdinalIgnoreCase);
+                                byte[]? img = await TryDownloadImageAsync(art800, minBytes: 4000, ct);
+                                if (img == null)
+                                {
+                                    string art600 = art100.Replace("100x100bb", "600x600bb", StringComparison.OrdinalIgnoreCase);
+                                    img = await TryDownloadImageAsync(art600, minBytes: 4000, ct);
+                                }
                                 if (img != null)
                                 {
                                     ShellLogger.Info($"MediaArtworkResolver: resolved iTunes song HD cover for '{artistQuery} - {trackQuery}'");
@@ -674,8 +729,13 @@ internal static partial class MediaArtworkResolver
 
                     if (!string.IsNullOrWhiteSpace(fallbackArt100))
                     {
-                        string art600 = fallbackArt100.Replace("100x100bb", "600x600bb", StringComparison.OrdinalIgnoreCase);
-                        byte[]? img = await TryDownloadImageAsync(art600, minBytes: 4000, ct);
+                        string art800 = fallbackArt100.Replace("100x100bb", "800x800bb", StringComparison.OrdinalIgnoreCase);
+                        byte[]? img = await TryDownloadImageAsync(art800, minBytes: 4000, ct);
+                        if (img == null)
+                        {
+                            string art600 = fallbackArt100.Replace("100x100bb", "600x600bb", StringComparison.OrdinalIgnoreCase);
+                            img = await TryDownloadImageAsync(art600, minBytes: 4000, ct);
+                        }
                         if (img != null)
                         {
                             ShellLogger.Info($"MediaArtworkResolver: resolved iTunes HD cover for '{artistQuery} - {trackQuery}'");
@@ -711,15 +771,24 @@ internal static partial class MediaArtworkResolver
                             && ar.TryGetProperty("name", out var an)
                             ? an.GetString() ?? ""
                             : "";
-                        string coverBig = item.TryGetProperty("album", out var al)
-                            && al.TryGetProperty("cover_big", out var cb)
+                        string coverXl = item.TryGetProperty("album", out var al)
+                            && al.TryGetProperty("cover_xl", out var cxl)
+                            ? cxl.GetString() ?? ""
+                            : "";
+                        string coverBig = item.TryGetProperty("album", out var al2)
+                            && al2.TryGetProperty("cover_big", out var cb)
                             ? cb.GetString() ?? ""
                             : "";
-                        if (string.IsNullOrWhiteSpace(coverBig)) continue;
+                        string chosenCover = !string.IsNullOrWhiteSpace(coverXl) ? coverXl : coverBig;
+                        if (string.IsNullOrWhiteSpace(chosenCover)) continue;
 
                         if (IsStrictMusicMatch(trackQuery, artistQuery, candidateTrack, candidateArtist))
                         {
-                            byte[]? img = await TryDownloadImageAsync(coverBig, minBytes: 4000, ct);
+                            byte[]? img = await TryDownloadImageAsync(chosenCover, minBytes: 4000, ct);
+                            if (img == null && !string.IsNullOrWhiteSpace(coverBig) && chosenCover != coverBig)
+                            {
+                                img = await TryDownloadImageAsync(coverBig, minBytes: 4000, ct);
+                            }
                             if (img != null)
                             {
                                 ShellLogger.Info($"MediaArtworkResolver: resolved Deezer HD cover for '{artistQuery} - {trackQuery}'");
@@ -743,6 +812,10 @@ internal static partial class MediaArtworkResolver
         string title = LeadingCountPrefixRegex().Replace(
             YouTubeSuffixRegex().Replace(rawTitle.Trim(), string.Empty),
             string.Empty);
+        // Strip trailing pipe metadata (e.g. "Artist - Song | Album Name by Channel")
+        int pipeIdx = title.IndexOf('|');
+        if (pipeIdx > 2) title = title[..pipeIdx].Trim();
+        title = title.Replace(" – ", " - ").Replace(" — ", " - ");
         title = NoiseParensRegex().Replace(title, string.Empty).Trim();
 
         string artist = rawArtist.Trim();
@@ -758,11 +831,12 @@ internal static partial class MediaArtworkResolver
         }
 
         int dashIdx = title.IndexOf(" - ", StringComparison.Ordinal);
-        if (dashIdx > 1 && dashIdx < title.Length - 3 && string.IsNullOrWhiteSpace(artist))
+        if (dashIdx > 1 && dashIdx < title.Length - 3)
         {
             string left = title[..dashIdx].Trim();
             string right = title[(dashIdx + 3)..].Trim();
-            if (left.Length >= 2 && right.Length >= 2)
+            if (left.Length >= 2 && right.Length >= 2
+                && (string.IsNullOrWhiteSpace(artist) || !string.Equals(left, right, StringComparison.OrdinalIgnoreCase)))
             {
                 artist = left;
                 title = right;

@@ -102,6 +102,7 @@ internal static class Win32Native
 
     // WinEventHook constants
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
     public const uint EVENT_OBJECT_CREATE = 0x8000;
@@ -157,6 +158,7 @@ internal static class Win32Native
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     // GetWindow, GetAncestor & AllowSetForegroundWindow
     public const uint GW_OWNER = 4;
@@ -914,6 +916,36 @@ internal static class Win32Native
     public const uint WLAN_AVAILABLE_NETWORK_CONNECTED = 0x00000001;
     public const uint WLAN_AVAILABLE_NETWORK_HAS_PROFILE = 0x00000002;
     public const uint WLAN_PROFILE_USER = 0x00000002;
+    public const uint WLAN_NOTIFICATION_SOURCE_NONE = 0x00000000;
+    public const uint WLAN_NOTIFICATION_SOURCE_ACM = 0x00000008;
+    public const uint WLAN_NOTIFICATION_ACM_CONNECTION_COMPLETE = 10;
+    public const uint WLAN_NOTIFICATION_ACM_CONNECTION_ATTEMPT_FAIL = 11;
+    public const uint WLAN_NOTIFICATION_ACM_DISCONNECTED = 21;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WLAN_NOTIFICATION_DATA
+    {
+        public uint NotificationSource;
+        public uint NotificationCode;
+        public Guid InterfaceGuid;
+        public uint dwDataSize;
+        public IntPtr pData;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WLAN_CONNECTION_NOTIFICATION_DATA
+    {
+        public int wlanConnectionMode;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string strProfileName;
+        public DOT11_SSID dot11Ssid;
+        public int dot11BssType;
+        public int bSecurityEnabled;
+        public uint wlanReasonCode;
+        public uint dwFlags;
+    }
+
+    public delegate void WLAN_NOTIFICATION_CALLBACK(ref WLAN_NOTIFICATION_DATA data, IntPtr context);
 
     [DllImport("wlanapi.dll")]
     public static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
@@ -942,6 +974,23 @@ internal static class Win32Native
         [MarshalAs(UnmanagedType.Bool)] bool bOverwrite,
         IntPtr pReserved,
         out uint pdwReasonCode);
+
+    [DllImport("wlanapi.dll", CharSet = CharSet.Unicode)]
+    public static extern uint WlanDeleteProfile(
+        IntPtr hClientHandle,
+        ref Guid pInterfaceGuid,
+        string strProfileName,
+        IntPtr pReserved);
+
+    [DllImport("wlanapi.dll")]
+    public static extern uint WlanRegisterNotification(
+        IntPtr hClientHandle,
+        uint dwNotifSource,
+        [MarshalAs(UnmanagedType.Bool)] bool bIgnoreDuplicate,
+        WLAN_NOTIFICATION_CALLBACK? funcCallback,
+        IntPtr pCallbackContext,
+        IntPtr pReserved,
+        out uint pdwPrevNotifSource);
 
     [DllImport("wlanapi.dll")]
     public static extern uint WlanConnect(
@@ -1062,6 +1111,9 @@ internal static class Win32Native
         var array = inputs.ToArray();
         SendInput((uint)array.Length, array, Marshal.SizeOf<INPUT>());
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
     public static string? GetProcessExecutablePath(uint pid)
     {

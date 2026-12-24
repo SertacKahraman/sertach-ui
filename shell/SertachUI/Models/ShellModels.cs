@@ -290,54 +290,6 @@ public sealed class WidgetPositionDto
     public double Y { get; set; }
 }
 
-public sealed class TimerStateDto
-{
-    [JsonPropertyName("isActive")]
-    public bool IsActive { get; set; }
-
-    [JsonPropertyName("isPaused")]
-    public bool IsPaused { get; set; }
-
-    [JsonPropertyName("isFinished")]
-    public bool IsFinished { get; set; }
-
-    [JsonPropertyName("totalSeconds")]
-    public double TotalSeconds { get; set; }
-
-    [JsonPropertyName("remainingSeconds")]
-    public double RemainingSeconds { get; set; }
-
-    [JsonPropertyName("label")]
-    public string Label { get; set; } = string.Empty;
-}
-
-public sealed class UiLocaleBundleDto
-{
-    [JsonPropertyName("code")]
-    public string Code { get; set; } = "en";
-
-    [JsonPropertyName("culture")]
-    public string Culture { get; set; } = "en-US";
-
-    [JsonPropertyName("isRtl")]
-    public bool IsRtl { get; set; }
-
-    [JsonPropertyName("strings")]
-    public Dictionary<string, string> Strings { get; set; } = new();
-}
-
-public sealed class AdaptiveZonesDto
-{
-    [JsonPropertyName("left")]
-    public string Left { get; set; } = "dark"; // "dark" = light text on dark bg | "light" = dark text on bright bg
-
-    [JsonPropertyName("center")]
-    public string Center { get; set; } = "dark";
-
-    [JsonPropertyName("right")]
-    public string Right { get; set; } = "dark";
-}
-
 public sealed class ActiveAppDto
 {
     [JsonPropertyName("name")]
@@ -392,51 +344,6 @@ public sealed class MediaSessionDto
     public bool CanSeek { get; set; }
 }
 
-public sealed class SertachUIStateDto
-{
-    [JsonPropertyName("isNativeHost")]
-    public bool? IsNativeHost { get; set; }
-
-    [JsonPropertyName("apps")]
-    public List<DockAppDto>? Apps { get; set; }
-
-    [JsonPropertyName("activeApp")]
-    public ActiveAppDto? ActiveApp { get; set; }
-
-    [JsonPropertyName("media")]
-    public MediaSessionDto? Media { get; set; }
-
-    [JsonPropertyName("desktopItems")]
-    public List<DesktopItemDto>? DesktopItems { get; set; }
-
-    [JsonPropertyName("system")]
-    public SystemStatusDto? System { get; set; }
-
-    [JsonPropertyName("settings")]
-    public ShellSettingsDto? Settings { get; set; }
-
-    [JsonPropertyName("adaptiveZones")]
-    public AdaptiveZonesDto? AdaptiveZones { get; set; }
-
-    [JsonPropertyName("topAdaptiveZones")]
-    public AdaptiveZonesDto? TopAdaptiveZones { get; set; }
-
-    [JsonPropertyName("dockHidden")]
-    public bool? DockHidden { get; set; }
-
-    [JsonPropertyName("islandExpanded")]
-    public bool? IslandExpanded { get; set; }
-
-    [JsonPropertyName("locale")]
-    public UiLocaleBundleDto? Locale { get; set; }
-
-    [JsonPropertyName("timer")]
-    public TimerStateDto? Timer { get; set; }
-
-    [JsonPropertyName("widgetPhotoDataUrls")]
-    public List<string>? WidgetPhotoDataUrls { get; set; }
-}
-
 public sealed class PinnedAppRecord
 {
     public string Id { get; set; } = string.Empty;
@@ -457,102 +364,6 @@ public sealed class DesktopMoveEntryDto
 
     [JsonPropertyName("row")]
     public int Row { get; set; }
-}
-
-public sealed class IncomingBridgeMessage
-{
-    [JsonPropertyName("type")]
-    public string Type { get; set; } = string.Empty;
-
-    [JsonPropertyName("appId")]
-    public string? AppId { get; set; }
-
-    [JsonPropertyName("volume")]
-    public int? Volume { get; set; }
-
-    [JsonPropertyName("payload")]
-    public string? Payload { get; set; }
-
-    [JsonPropertyName("x")]
-    public double? X { get; set; }
-
-    [JsonPropertyName("label")]
-    public string? Label { get; set; }
-
-    [JsonPropertyName("detail")]
-    public string? Detail { get; set; }
-
-    [JsonPropertyName("status")]
-    public string? Status { get; set; }
-
-    [JsonPropertyName("muted")]
-    public bool? Muted { get; set; }
-
-    [JsonPropertyName("menu")]
-    public string? Menu { get; set; }
-
-    [JsonPropertyName("fromTop")]
-    public bool? FromTop { get; set; }
-
-    [JsonPropertyName("path")]
-    public string? Path { get; set; }
-
-    [JsonPropertyName("newName")]
-    public string? NewName { get; set; }
-
-    [JsonPropertyName("col")]
-    public int? Col { get; set; }
-
-    [JsonPropertyName("row")]
-    public int? Row { get; set; }
-
-    [JsonPropertyName("maxCols")]
-    public int? MaxCols { get; set; }
-
-    [JsonPropertyName("maxRows")]
-    public int? MaxRows { get; set; }
-
-    [JsonPropertyName("moves")]
-    public List<DesktopMoveEntryDto>? Moves { get; set; }
-
-    [JsonPropertyName("y")]
-    public double? Y { get; set; }
-
-    [JsonPropertyName("sessionId")]
-    public int? SessionId { get; set; }
-
-    [JsonPropertyName("cmdId")]
-    public int? CmdId { get; set; }
-
-    [JsonPropertyName("submenuKey")]
-    public string? SubmenuKey { get; set; }
-
-    [JsonPropertyName("orderedIds")]
-    public List<string>? OrderedIds { get; set; }
-
-    [JsonPropertyName("targetIndex")]
-    public int? TargetIndex { get; set; }
-
-    [JsonPropertyName("targetFolderPath")]
-    public string? TargetFolderPath { get; set; }
-
-    [JsonPropertyName("sourcePaths")]
-    public List<string>? SourcePaths { get; set; }
-
-    [JsonPropertyName("ctrlKey")]
-    public bool? CtrlKey { get; set; }
-
-    [JsonPropertyName("shiftKey")]
-    public bool? ShiftKey { get; set; }
-
-    [JsonPropertyName("altKey")]
-    public bool? AltKey { get; set; }
-
-    [JsonPropertyName("widgetId")]
-    public string? WidgetId { get; set; }
-
-    [JsonPropertyName("minutes")]
-    public int? Minutes { get; set; }
 }
 
 public sealed class ShellMenuItemDto

@@ -2,11 +2,12 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Windows.Media.Imaging;
 
 namespace SertachUI.Services;
 
 /// <summary>
-/// Loads user-selected photos or image folders into lightweight 360x360 square JPEG data URLs
+/// Loads user-selected photos or image folders into lightweight 360x360 square frozen BitmapSources
 /// without locking original files on disk, honoring EXIF orientation tags.
 /// </summary>
 internal static class WidgetPhotoService
@@ -16,14 +17,71 @@ internal static class WidgetPhotoService
         ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp",
     };
 
+    public static List<BitmapSource> BuildBitmaps(
+        IReadOnlyList<string>? configuredPaths,
+        int maxPhotos = 16,
+        int targetSize = 512)
+    {
+        var results = new List<BitmapSource>();
+        if (configuredPaths == null || configuredPaths.Count == 0) return results;
+
+        var candidateFiles = CollectCandidateFiles(configuredPaths, maxPhotos);
+        ImageCodecInfo? jpegCodec = FindJpegEncoder();
+
+        foreach (string file in candidateFiles.Take(maxPhotos))
+        {
+            try
+            {
+                byte[]? jpegBytes = RenderSquareJpegBytes(file, targetSize, jpegCodec);
+                if (jpegBytes == null) continue;
+                using var outMs = new MemoryStream(jpegBytes);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = outMs;
+                bmp.EndInit();
+                bmp.Freeze();
+                results.Add(bmp);
+            }
+            catch
+            {
+                // Skip unreadable or unsupported image files gracefully
+            }
+        }
+
+        return results;
+    }
+
     public static List<string> BuildDataUrls(
         IReadOnlyList<string>? configuredPaths,
         int maxPhotos = 16,
-        int targetSize = 360)
+        int targetSize = 512)
     {
         var results = new List<string>();
         if (configuredPaths == null || configuredPaths.Count == 0) return results;
 
+        var candidateFiles = CollectCandidateFiles(configuredPaths, maxPhotos);
+        ImageCodecInfo? jpegCodec = FindJpegEncoder();
+
+        foreach (string file in candidateFiles.Take(maxPhotos))
+        {
+            try
+            {
+                byte[]? jpegBytes = RenderSquareJpegBytes(file, targetSize, jpegCodec);
+                if (jpegBytes == null) continue;
+                results.Add($"data:image/jpeg;base64,{Convert.ToBase64String(jpegBytes)}");
+            }
+            catch
+            {
+                // Skip unreadable or unsupported image files gracefully
+            }
+        }
+
+        return results;
+    }
+
+    private static List<string> CollectCandidateFiles(IReadOnlyList<string> configuredPaths, int maxPhotos)
+    {
         var candidateFiles = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -61,60 +119,50 @@ internal static class WidgetPhotoService
             if (candidateFiles.Count >= maxPhotos) break;
         }
 
-        ImageCodecInfo? jpegCodec = FindJpegEncoder();
+        return candidateFiles;
+    }
 
-        foreach (string file in candidateFiles.Take(maxPhotos))
+    private static byte[]? RenderSquareJpegBytes(string file, int targetSize, ImageCodecInfo? jpegCodec)
+    {
+        byte[] bytes = File.ReadAllBytes(file);
+        if (bytes.Length == 0) return null;
+
+        using var ms = new MemoryStream(bytes);
+        using var img = Image.FromStream(ms, useEmbeddedColorManagement: true, validateImageData: false);
+        ApplyExifOrientation(img);
+
+        int side = Math.Min(img.Width, img.Height);
+        if (side <= 0) return null;
+        int sx = (img.Width - side) / 2;
+        int sy = (img.Height - side) / 2;
+
+        using var square = new Bitmap(targetSize, targetSize, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(square))
         {
-            try
-            {
-                byte[] bytes = File.ReadAllBytes(file);
-                if (bytes.Length == 0) continue;
-
-                using var ms = new MemoryStream(bytes);
-                using var img = Image.FromStream(ms, useEmbeddedColorManagement: true, validateImageData: false);
-                ApplyExifOrientation(img);
-
-                int side = Math.Min(img.Width, img.Height);
-                if (side <= 0) continue;
-                int sx = (img.Width - side) / 2;
-                int sy = (img.Height - side) / 2;
-
-                using var square = new Bitmap(targetSize, targetSize, PixelFormat.Format24bppRgb);
-                using (var g = Graphics.FromImage(square))
-                {
-                    g.CompositingQuality = CompositingQuality.HighQuality;
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.SmoothingMode = SmoothingMode.HighQuality;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.Clear(Color.FromArgb(24, 24, 27));
-                    g.DrawImage(
-                        img,
-                        new Rectangle(0, 0, targetSize, targetSize),
-                        new Rectangle(sx, sy, side, side),
-                        GraphicsUnit.Pixel);
-                }
-
-                using var outMs = new MemoryStream();
-                if (jpegCodec != null)
-                {
-                    using var encParams = new EncoderParameters(1);
-                    encParams.Param[0] = new EncoderParameter(Encoder.Quality, 86L);
-                    square.Save(outMs, jpegCodec, encParams);
-                }
-                else
-                {
-                    square.Save(outMs, ImageFormat.Jpeg);
-                }
-
-                results.Add($"data:image/jpeg;base64,{Convert.ToBase64String(outMs.ToArray())}");
-            }
-            catch
-            {
-                // Skip unreadable or unsupported image files gracefully
-            }
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.Clear(Color.FromArgb(24, 24, 27));
+            g.DrawImage(
+                img,
+                new Rectangle(0, 0, targetSize, targetSize),
+                new Rectangle(sx, sy, side, side),
+                GraphicsUnit.Pixel);
         }
 
-        return results;
+        using var outMs = new MemoryStream();
+        if (jpegCodec != null)
+        {
+            using var encParams = new EncoderParameters(1);
+            encParams.Param[0] = new EncoderParameter(Encoder.Quality, 92L);
+            square.Save(outMs, jpegCodec, encParams);
+        }
+        else
+        {
+            square.Save(outMs, ImageFormat.Jpeg);
+        }
+        return outMs.ToArray();
     }
 
     private static ImageCodecInfo? FindJpegEncoder()

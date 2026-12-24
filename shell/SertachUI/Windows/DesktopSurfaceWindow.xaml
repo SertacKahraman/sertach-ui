@@ -1,7 +1,6 @@
 <Window x:Class="SertachUI.Windows.DesktopSurfaceWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="Sertach UI Desktop"
         WindowStyle="None"
         WindowStartupLocation="Manual"
@@ -10,7 +9,14 @@
         Background="Transparent"
         ShowInTaskbar="False"
         Topmost="False">
-    <Grid Background="Transparent">
-        <wv2:WebView2 x:Name="WebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+    <!-- Alpha 1/255 root ensures DWM transparent empty-desktop clicks, right-clicks, marquee & OLE drops work reliably -->
+    <Grid x:Name="RootSurface"
+          Background="#01000000"
+          AllowDrop="True"
+          Focusable="True"
+          ClipToBounds="True">
+        <Canvas x:Name="DesktopIconsCanvas" Panel.ZIndex="10" />
+        <Canvas x:Name="WidgetLayerCanvas" Panel.ZIndex="15" />
+        <Canvas x:Name="OverlayCanvas" Panel.ZIndex="30" IsHitTestVisible="False" />
     </Grid>
 </Window>

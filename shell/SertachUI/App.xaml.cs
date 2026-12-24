@@ -15,8 +15,8 @@ public partial class App : System.Windows.Application
     private Mutex? _singleInstanceMutex;
     private ShellController? _controller;
     private DesktopSurfaceWindow? _desktopWindow;
-    private NavbarWindow? _topBarWindow;
-    private NavbarWindow? _bottomDockWindow;
+    private NativeTopBarWindow? _topBarWindow;
+    private NativeDockWindow? _bottomDockWindow;
     private NotifyIcon? _trayIcon;
     private Icon? _trayIconAsset;
 
@@ -92,17 +92,8 @@ public partial class App : System.Windows.Application
 
         _desktopWindow = new DesktopSurfaceWindow(_controller);
 
-        _topBarWindow = new NavbarWindow(
-            _controller,
-            AppBarDockEdge.Top,
-            ShutdownGracefully,
-            registerEmergencyHotkey: true);
-
-        _bottomDockWindow = new NavbarWindow(
-            _controller,
-            AppBarDockEdge.Bottom,
-            ShutdownGracefully,
-            registerEmergencyHotkey: false);
+        _topBarWindow = new NativeTopBarWindow(_controller, ShutdownGracefully);
+        _bottomDockWindow = new NativeDockWindow(_controller);
 
         _desktopWindow.Show();
         _topBarWindow.Show();
