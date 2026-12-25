@@ -16,6 +16,18 @@ internal sealed class TrackedWindowInfo
     public bool Minimized { get; init; }
 }
 
+internal sealed class AltTabWindowItem
+{
+    public IntPtr Hwnd { get; init; }
+    public string Title { get; init; } = string.Empty;
+    public string AppName { get; init; } = string.Empty;
+    public string? ExecutablePath { get; init; }
+    public string? IconDataUrl { get; init; }
+    public string AccentHex { get; init; } = "#3B82F6";
+    public bool Minimized { get; init; }
+    public bool Focused { get; init; }
+}
+
 /// <summary>
 /// Tracks live top-level Windows applications via SetWinEventHook + EnumWindows,
 /// merges them with pinned shortcuts, and executes real launch/focus/minimize/close actions.
@@ -36,6 +48,9 @@ internal sealed class WindowTrackerService : IDisposable
         public PinnedAppRecord? PinnedRecord { get; set; }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> FriendlyNameCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private readonly PinnedAppsStore _pinnedStore;
     private readonly IconExtractor _iconExtractor;
     private readonly Dispatcher _dispatcher;
@@ -51,6 +66,8 @@ internal sealed class WindowTrackerService : IDisposable
     private string _lastAppsFingerprint = string.Empty;
     private ActiveAppDto _activeApp = new();
     private string? _activeAppExecutablePath;
+    private readonly List<IntPtr> _mruOrder = new();
+    private readonly object _mruLock = new();
     private IntPtr _lastExternalForeground = IntPtr.Zero;
     private IntPtr _knownStartMenuHwnd = IntPtr.Zero;
     private bool _startMenuForeground;
@@ -139,10 +156,14 @@ internal sealed class WindowTrackerService : IDisposable
                     _startMenuForeground = true;
                     StartMenuOpened?.Invoke(hwnd);
                 }
-                else if (_startMenuForeground)
+                else
                 {
-                    _startMenuForeground = false;
-                    StartMenuClosed?.Invoke();
+                    RecordMruForeground(hwnd);
+                    if (_startMenuForeground)
+                    {
+                        _startMenuForeground = false;
+                        StartMenuClosed?.Invoke();
+                    }
                 }
             }
         }
@@ -211,6 +232,10 @@ internal sealed class WindowTrackerService : IDisposable
             if (fgPid != _ownPid)
             {
                 _lastExternalForeground = fgHwnd;
+                if (!IsStartMenuWindow(fgHwnd, fgPid))
+                {
+                    RecordMruForeground(fgHwnd);
+                }
             }
         }
 
@@ -541,13 +566,128 @@ internal sealed class WindowTrackerService : IDisposable
         if (TryLaunchTaskManagerThroughShell(hwnd))
         {
             _lastExternalForeground = hwnd;
+            RecordMruForeground(hwnd);
             ScheduleRefresh();
             return;
         }
 
         RestoreAndFocusWindow(hwnd);
         _lastExternalForeground = hwnd;
+        RecordMruForeground(hwnd);
         ScheduleRefresh();
+    }
+
+    public IReadOnlyList<AltTabWindowItem> GetAltTabWindows()
+    {
+        IntPtr fgHwnd = Win32Native.GetForegroundWindow();
+        uint fgPid = 0;
+        if (fgHwnd != IntPtr.Zero)
+        {
+            Win32Native.GetWindowThreadProcessId(fgHwnd, out fgPid);
+        }
+
+        IntPtr effectiveFg = (fgHwnd != IntPtr.Zero && fgPid != _ownPid && IsTrackableAppWindow(fgHwnd, isForeground: true))
+            ? fgHwnd
+            : _lastExternalForeground;
+
+        List<IntPtr> mruSnapshot;
+        lock (_mruLock)
+        {
+            mruSnapshot = new List<IntPtr>(_mruOrder);
+        }
+
+        var items = new List<(AltTabWindowItem Item, int ZOrder)>();
+        var seen = new HashSet<IntPtr>();
+        int zCounter = 0;
+
+        Win32Native.EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == IntPtr.Zero || !seen.Add(hwnd)) return true;
+
+            bool isFocused = hwnd == effectiveFg;
+            if (!IsTrackableAppWindow(hwnd, isFocused)) return true;
+
+            Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0 || pid == _ownPid) return true;
+
+            string? exePath = Win32Native.GetProcessExecutablePath(pid);
+            if (exePath != null && Path.GetFileName(exePath).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                string? uwpChildExe = FindUwpChildExecutablePath(hwnd, pid);
+                if (!string.IsNullOrWhiteSpace(uwpChildExe))
+                {
+                    exePath = uwpChildExe;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(exePath)) return true;
+
+            string title = GetWindowTitle(hwnd);
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                title = Path.GetFileNameWithoutExtension(exePath);
+            }
+
+            string appName = ResolveFriendlyAppName(exePath, title);
+            var iconInfo = _iconExtractor.GetIconInfo(hwnd, exePath);
+            bool minimized = Win32Native.IsIconic(hwnd);
+
+            items.Add((new AltTabWindowItem
+            {
+                Hwnd = hwnd,
+                Title = title,
+                AppName = appName,
+                ExecutablePath = exePath,
+                IconDataUrl = iconInfo.DataUrl,
+                AccentHex = iconInfo.AccentHex,
+                Minimized = minimized,
+                Focused = isFocused,
+            }, zCounter++));
+
+            return true;
+        }, IntPtr.Zero);
+
+        // Sort into true Alt+Tab MRU order:
+        // 1. Active foreground window (effectiveFg)
+        // 2. Windows tracked in _mruOrder by recency (regardless of minimized state)
+        // 3. Remaining non-minimized windows by EnumWindows z-order
+        // 4. Remaining minimized windows by EnumWindows z-order
+        items.Sort((a, b) =>
+        {
+            bool aFg = a.Item.Hwnd == effectiveFg;
+            bool bFg = b.Item.Hwnd == effectiveFg;
+            if (aFg != bFg) return aFg ? -1 : 1;
+
+            int aMru = mruSnapshot.IndexOf(a.Item.Hwnd);
+            int bMru = mruSnapshot.IndexOf(b.Item.Hwnd);
+            bool aHasMru = aMru >= 0;
+            bool bHasMru = bMru >= 0;
+            if (aHasMru && bHasMru) return aMru.CompareTo(bMru);
+            if (aHasMru != bHasMru) return aHasMru ? -1 : 1;
+
+            if (a.Item.Minimized != b.Item.Minimized) return a.Item.Minimized ? 1 : -1;
+            return a.ZOrder.CompareTo(b.ZOrder);
+        });
+
+        var result = new List<AltTabWindowItem>(items.Count);
+        foreach (var entry in items) result.Add(entry.Item);
+        return result;
+    }
+
+    private void RecordMruForeground(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        lock (_mruLock)
+        {
+            int idx = _mruOrder.IndexOf(hwnd);
+            if (idx == 0) return;
+            if (idx > 0) _mruOrder.RemoveAt(idx);
+            _mruOrder.Insert(0, hwnd);
+            if (_mruOrder.Count > 64)
+            {
+                _mruOrder.RemoveRange(64, _mruOrder.Count - 64);
+            }
+        }
     }
 
     private static void RestoreAndFocusWindow(IntPtr hwnd)
@@ -558,9 +698,30 @@ internal sealed class WindowTrackerService : IDisposable
             Win32Native.ShowWindow(hwnd, Win32Native.SW_RESTORE);
         }
         Win32Native.BringWindowToTop(hwnd);
-        if (!Win32Native.SetForegroundWindow(hwnd))
+        if (Win32Native.SetForegroundWindow(hwnd)) return;
+
+        IntPtr fg = Win32Native.GetForegroundWindow();
+        uint curTid = Win32Native.GetCurrentThreadId();
+        uint fgTid = fg != IntPtr.Zero ? Win32Native.GetWindowThreadProcessId(fg, out _) : 0;
+        bool attached = false;
+        try
         {
-            ShellLogger.Info($"SetForegroundWindow failed for hwnd=0x{hwnd.ToInt64():X}");
+            if (fgTid != 0 && fgTid != curTid)
+            {
+                attached = Win32Native.AttachThreadInput(curTid, fgTid, true);
+            }
+            Win32Native.BringWindowToTop(hwnd);
+            if (!Win32Native.SetForegroundWindow(hwnd))
+            {
+                ShellLogger.Info($"SetForegroundWindow failed for hwnd=0x{hwnd.ToInt64():X}");
+            }
+        }
+        finally
+        {
+            if (attached)
+            {
+                Win32Native.AttachThreadInput(curTid, fgTid, false);
+            }
         }
     }
 
@@ -822,10 +983,15 @@ internal sealed class WindowTrackerService : IDisposable
             }
         }
 
-        // Skip cloaked UWP background windows (Settings/Search/Start hosts)
+        // Skip cloaked UWP background windows (Settings/Search/Start hosts),
+        // except genuinely minimized UWP app windows (cloaked == 2 with a title).
         if (Win32Native.DwmGetWindowAttribute(hwnd, Win32Native.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
         {
-            return false;
+            bool isMinimizedUwp = cloaked == 2
+                && Win32Native.IsIconic(hwnd)
+                && Win32Native.GetWindowTextLength(hwnd) > 0
+                && GetWindowClassName(hwnd).Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase);
+            if (!isMinimizedUwp) return false;
         }
 
         string className = GetWindowClassName(hwnd);
@@ -835,7 +1001,7 @@ internal sealed class WindowTrackerService : IDisposable
             return false;
         }
 
-        if (Win32Native.GetWindowRect(hwnd, out var rect))
+        if (!Win32Native.IsIconic(hwnd) && Win32Native.GetWindowRect(hwnd, out var rect))
         {
             if ((rect.Right - rect.Left) <= 1 || (rect.Bottom - rect.Top) <= 1) return false;
         }
@@ -892,24 +1058,28 @@ internal sealed class WindowTrackerService : IDisposable
         if (fileName.Equals("chrome", StringComparison.OrdinalIgnoreCase)) return "Google Chrome";
         if (fileName.Equals("WindowsTerminal", StringComparison.OrdinalIgnoreCase)) return "Terminal";
 
-        try
+        return FriendlyNameCache.GetOrAdd(exePath, static path =>
         {
-            var info = FileVersionInfo.GetVersionInfo(exePath);
-            if (!string.IsNullOrWhiteSpace(info.FileDescription) && info.FileDescription.Length <= 32)
+            string fallback = Path.GetFileNameWithoutExtension(path);
+            try
             {
-                return info.FileDescription.Trim();
+                var info = FileVersionInfo.GetVersionInfo(path);
+                if (!string.IsNullOrWhiteSpace(info.FileDescription) && info.FileDescription.Length <= 32)
+                {
+                    return info.FileDescription.Trim();
+                }
+                if (!string.IsNullOrWhiteSpace(info.ProductName) && info.ProductName.Length <= 32)
+                {
+                    return info.ProductName.Trim();
+                }
             }
-            if (!string.IsNullOrWhiteSpace(info.ProductName) && info.ProductName.Length <= 32)
+            catch
             {
-                return info.ProductName.Trim();
+                // Fall back to exe file name
             }
-        }
-        catch
-        {
-            // Fall back to exe file name
-        }
 
-        return fileName;
+            return fallback;
+        });
     }
 
     private static string GuessFallbackGlyph(string? exePath, string name)

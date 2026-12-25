@@ -2,141 +2,444 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Widget Library"
-        Width="828"
-        Height="548"
+        Width="952"
+        Height="648"
         WindowStyle="None"
         ResizeMode="NoResize"
-        AllowsTransparency="False"
+        AllowsTransparency="True"
         Background="Transparent"
         ShowInTaskbar="False"
         Topmost="True"
         WindowStartupLocation="Manual">
-    <Border CornerRadius="20"
-            Background="#F516171C"
-            BorderBrush="#22FFFFFF"
-            BorderThickness="1"
-            ClipToBounds="True">
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="198" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+    <Window.Resources>
+        <SolidColorBrush x:Key="ScrollThumbIdle" Color="#48FFFFFF" />
+        <SolidColorBrush x:Key="ScrollThumbHover" Color="#78FFFFFF" />
+        <SolidColorBrush x:Key="ScrollThumbDrag" Color="#AAFFFFFF" />
 
-            <!-- Left Sidebar -->
-            <Border Grid.Column="0"
-                    Background="#121318"
-                    BorderBrush="#16FFFFFF"
-                    BorderThickness="0,0,1,0"
-                    Padding="14">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+        <!-- Chrome-free button template -->
+        <Style x:Key="CleanButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-                    <!-- Search Box -->
-                    <Border Grid.Row="0"
-                            Height="32"
-                            CornerRadius="9"
-                            Background="#12FFFFFF"
-                            BorderBrush="#18FFFFFF"
-                            BorderThickness="1"
-                            Margin="0,0,0,12">
-                        <Grid>
-                            <TextBlock Text="&#xE721;"
-                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="12"
-                                       Foreground="#70FFFFFF"
-                                       Margin="10,0,0,0"
-                                       VerticalAlignment="Center"
-                                       HorizontalAlignment="Left"
-                                       IsHitTestVisible="False" />
-                            <TextBox x:Name="SearchBox"
-                                     Background="Transparent"
-                                     Foreground="White"
-                                     CaretBrush="White"
-                                     BorderThickness="0"
-                                     Margin="29,0,8,0"
-                                     FontFamily="Segoe UI Variable Text, Segoe UI"
-                                     FontSize="12"
-                                     VerticalContentAlignment="Center"
-                                     TextChanged="SearchBox_TextChanged" />
-                            <TextBlock x:Name="SearchPlaceholder"
-                                       Text="Search widgets..."
-                                       Foreground="#66FFFFFF"
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="12"
-                                       Margin="31,0,8,0"
-                                       VerticalAlignment="Center"
-                                       IsHitTestVisible="False" />
+        <!-- Sleek 6px Windows 11 pill ScrollBar -->
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="8" />
+            <Setter Property="MinWidth" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent" Margin="0,6,2,6">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" IsTabStop="False" />
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border x:Name="Pill"
+                                                        Width="4"
+                                                        CornerRadius="2"
+                                                        Background="{DynamicResource ScrollThumbIdle}"
+                                                        HorizontalAlignment="Right" />
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Pill" Property="Width" Value="6" />
+                                                        <Setter TargetName="Pill" Property="CornerRadius" Value="3" />
+                                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource ScrollThumbHover}" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="Pill" Property="Width" Value="6" />
+                                                        <Setter TargetName="Pill" Property="CornerRadius" Value="3" />
+                                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource ScrollThumbDrag}" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" IsTabStop="False" />
+                                </Track.IncreaseRepeatButton>
+                            </Track>
                         </Grid>
-                    </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-                    <!-- Category List -->
-                    <StackPanel x:Name="CategoryList" Grid.Row="1" />
+    <!-- Transparent shadow + glide padding container (zero edge clipping, zero Frame 0 flash) -->
+    <Grid Background="{x:Null}">
+        <Grid x:Name="GalleryFrame"
+              Margin="28,24,28,32"
+              Opacity="0"
+              RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="GalleryScale" ScaleX="0.94" ScaleY="0.94" />
+                    <TranslateTransform x:Name="GallerySlide" X="0" Y="16" />
+                </TransformGroup>
+            </Grid.RenderTransform>
 
-                    <!-- Reset Button -->
-                    <Border x:Name="ResetHost" Grid.Row="2" />
-                </Grid>
+            <!-- Decoupled static shadow sibling (zero blur bleed onto text or live widget previews) -->
+            <Border x:Name="GalleryShadow"
+                    IsHitTestVisible="False"
+                    CornerRadius="22"
+                    Background="#F214151A">
+                <Border.Effect>
+                    <DropShadowEffect x:Name="GalleryShadowEffect"
+                                      BlurRadius="24"
+                                      ShadowDepth="8"
+                                      Direction="270"
+                                      Opacity="0.52"
+                                      Color="#000000"
+                                      RenderingBias="Performance" />
+                </Border.Effect>
             </Border>
 
-            <!-- Right Showcase Pane -->
-            <Grid Grid.Column="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
+            <!-- Frosted layered glass shell -->
+            <Border x:Name="GalleryShell"
+                    CornerRadius="22"
+                    BorderThickness="1"
+                    BorderBrush="#26FFFFFF"
+                    Background="#F214151A"
+                    SizeChanged="GalleryShell_SizeChanged">
+                <Grid x:Name="ShellClipHost">
+                    <!-- Subtle top glass sheen -->
+                    <Border x:Name="GlassSheenOverlay"
+                            IsHitTestVisible="False"
+                            CornerRadius="22">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#0DFFFFFF" Offset="0" />
+                                <GradientStop Color="#00000000" Offset="0.28" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
 
-                <Grid Grid.Row="0" Margin="20,16,18,10">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="HeadingText"
-                                   FontFamily="Segoe UI Variable Display, Segoe UI"
-                                   FontSize="15"
-                                   FontWeight="Bold"
-                                   Foreground="White"
-                                   VerticalAlignment="Center" />
-                        <Border CornerRadius="10"
-                                Background="#14FFFFFF"
-                                Padding="8,2"
-                                Margin="10,0,0,0"
-                                VerticalAlignment="Center">
-                            <TextBlock x:Name="CountBadgeText"
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="10.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="#99FFFFFF" />
-                        </Border>
-                        <Border x:Name="FullWarningBadge"
-                                Visibility="Collapsed"
-                                CornerRadius="10"
-                                Background="#33F43F5E"
-                                BorderBrush="#66FB7185"
-                                BorderThickness="1"
-                                Padding="10,2"
-                                Margin="10,0,0,0"
-                                VerticalAlignment="Center">
-                            <TextBlock x:Name="FullWarningText"
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="11"
-                                       FontWeight="Medium"
-                                       Foreground="#FECDD3" />
-                        </Border>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="216" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
 
-                    <Border x:Name="CloseBtnHost" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <!-- Left Sidebar -->
+                        <Border x:Name="SidebarPane"
+                                Grid.Column="0"
+                                Background="#A8101116"
+                                BorderBrush="#18FFFFFF"
+                                BorderThickness="0,0,1,0"
+                                Padding="14,16,14,14">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Draggable Header (clean title only) -->
+                                <Grid Grid.Row="0"
+                                      Background="Transparent"
+                                      Margin="6,2,4,14"
+                                      Cursor="Arrow"
+                                      MouseLeftButtonDown="HeaderDragArea_MouseLeftButtonDown">
+                                    <TextBlock x:Name="SidebarTitleText"
+                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                               FontSize="14.5"
+                                               FontWeight="SemiBold"
+                                               HorizontalAlignment="Left"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Grid>
+
+                                <!-- Search Input -->
+                                <Border x:Name="SearchBorder"
+                                        Grid.Row="1"
+                                        Height="34"
+                                        CornerRadius="9"
+                                        BorderThickness="1"
+                                        Margin="0,0,0,14"
+                                        ClipToBounds="True">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="30" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock x:Name="SearchIconGlyph"
+                                                   Grid.Column="0"
+                                                   Text="&#xE721;"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="12"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   IsHitTestVisible="False" />
+
+                                        <Grid Grid.Column="1">
+                                            <TextBlock x:Name="SearchPlaceholder"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="12"
+                                                       VerticalAlignment="Center"
+                                                       IsHitTestVisible="False" />
+                                            <TextBox x:Name="SearchBox"
+                                                     Background="Transparent"
+                                                     BorderThickness="0"
+                                                     Padding="0"
+                                                     FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                     FontSize="12"
+                                                     VerticalContentAlignment="Center"
+                                                     TextChanged="SearchBox_TextChanged"
+                                                     GotKeyboardFocus="SearchBox_FocusChanged"
+                                                     LostKeyboardFocus="SearchBox_FocusChanged" />
+                                        </Grid>
+
+                                        <Button x:Name="SearchClearBtn"
+                                                Grid.Column="2"
+                                                Width="24"
+                                                Height="24"
+                                                Margin="2,0,4,0"
+                                                Visibility="Collapsed"
+                                                VerticalAlignment="Center"
+                                                Style="{StaticResource CleanButtonStyle}"
+                                                Click="SearchClearBtn_Click">
+                                            <Border x:Name="SearchClearBg"
+                                                    CornerRadius="6"
+                                                    Background="Transparent">
+                                                <TextBlock x:Name="SearchClearGlyph"
+                                                           Text="&#xE711;"
+                                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                           FontSize="9.5"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                        </Button>
+
+                                        <Border x:Name="SearchFocusLine"
+                                                Grid.ColumnSpan="3"
+                                                Height="2"
+                                                VerticalAlignment="Bottom"
+                                                Visibility="Collapsed" />
+                                    </Grid>
+                                </Border>
+
+                                <!-- Category Rail with Gliding Highlight & Accent Bar -->
+                                <Grid Grid.Row="2">
+                                    <Border x:Name="CategoryHighlightPill"
+                                            Height="36"
+                                            CornerRadius="10"
+                                            VerticalAlignment="Top"
+                                            HorizontalAlignment="Stretch"
+                                            IsHitTestVisible="False">
+                                        <Border.RenderTransform>
+                                            <TranslateTransform x:Name="CategoryPillTranslate" Y="0" />
+                                        </Border.RenderTransform>
+                                    </Border>
+                                    <Border x:Name="CategoryAccentBar"
+                                            Width="3"
+                                            Height="16"
+                                            CornerRadius="1.5"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Top"
+                                            Margin="2,0,0,0"
+                                            IsHitTestVisible="False"
+                                            RenderTransformOrigin="0.5,0.5">
+                                        <Border.RenderTransform>
+                                            <TransformGroup>
+                                                <ScaleTransform x:Name="CategoryAccentScale" ScaleX="1" ScaleY="1" />
+                                                <TranslateTransform x:Name="CategoryAccentTranslate" Y="10" />
+                                            </TransformGroup>
+                                        </Border.RenderTransform>
+                                    </Border>
+                                    <StackPanel x:Name="CategoryList" />
+                                </Grid>
+
+                                <!-- Bottom Reset Button -->
+                                <Border x:Name="ResetHost" Grid.Row="3" Margin="0,10,0,0" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Right Showcase Pane -->
+                        <Grid x:Name="ShowcasePane" Grid.Column="1">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Draggable Top Header -->
+                            <Grid x:Name="HeaderBar"
+                                  Grid.Row="0"
+                                  Background="Transparent"
+                                  Margin="22,16,18,12"
+                                  MouseLeftButtonDown="HeaderDragArea_MouseLeftButtonDown">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="HeadingText"
+                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                               FontSize="18"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <Border x:Name="CountBadgeBorder"
+                                            CornerRadius="10"
+                                            Padding="8,2.5"
+                                            Margin="10,1,0,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="CountBadgeText"
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="10.8"
+                                                   FontWeight="SemiBold" />
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- Segmented Filter Toggle (All | Added) with Gliding Pill -->
+                                <Border x:Name="FilterTrack"
+                                        Grid.Column="1"
+                                        CornerRadius="10"
+                                        Padding="3"
+                                        Margin="0,0,12,0"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <Grid>
+                                        <Border x:Name="FilterPill"
+                                                Width="74"
+                                                Height="26"
+                                                CornerRadius="7"
+                                                HorizontalAlignment="Left"
+                                                IsHitTestVisible="False">
+                                            <Border.RenderTransform>
+                                                <TranslateTransform x:Name="FilterPillTranslate" X="0" />
+                                            </Border.RenderTransform>
+                                        </Border>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button x:Name="FilterAllBtn"
+                                                    Width="74"
+                                                    Height="26"
+                                                    Style="{StaticResource CleanButtonStyle}"
+                                                    Click="FilterAllBtn_Click">
+                                                <TextBlock x:Name="FilterAllText"
+                                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                           FontSize="11.5"
+                                                           FontWeight="SemiBold"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Button>
+                                            <Button x:Name="FilterAddedBtn"
+                                                    Width="74"
+                                                    Height="26"
+                                                    Style="{StaticResource CleanButtonStyle}"
+                                                    Click="FilterAddedBtn_Click">
+                                                <TextBlock x:Name="FilterAddedText"
+                                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                           FontSize="11.5"
+                                                           FontWeight="SemiBold"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <Border x:Name="CloseBtnHost"
+                                        Grid.Column="2"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center" />
+                            </Grid>
+
+                            <!-- Main Scrollable Widget Showcase -->
+                            <ScrollViewer x:Name="ShowcaseScroll"
+                                          Grid.Row="1"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          Padding="20,6,20,26">
+                                <Grid>
+                                    <StackPanel x:Name="ShowcaseHost" RenderTransformOrigin="0.5,0">
+                                        <StackPanel.RenderTransform>
+                                            <TranslateTransform x:Name="ShowcaseSlide" Y="0" />
+                                        </StackPanel.RenderTransform>
+                                        <WrapPanel x:Name="SmallGrid" Orientation="Horizontal" HorizontalAlignment="Left" />
+                                        <WrapPanel x:Name="WideGrid" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,14,0,0" />
+                                    </StackPanel>
+
+                                    <!-- Empty State -->
+                                    <StackPanel x:Name="EmptyStatePanel"
+                                                Visibility="Collapsed"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Margin="0,72,0,72">
+                                        <TextBlock x:Name="EmptyStateGlyph"
+                                                   Text="&#xE721;"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="30"
+                                                   HorizontalAlignment="Center"
+                                                   Margin="0,0,0,10" />
+                                        <TextBlock x:Name="EmptyStateText"
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="13"
+                                                   FontWeight="Medium"
+                                                   HorizontalAlignment="Center" />
+                                    </StackPanel>
+                                </Grid>
+                            </ScrollViewer>
+
+                            <!-- Floating Bottom-Center Warning Toast -->
+                            <Border x:Name="FullWarningBadge"
+                                    Grid.Row="1"
+                                    Visibility="Collapsed"
+                                    Opacity="0"
+                                    IsHitTestVisible="False"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,0,18"
+                                    CornerRadius="12"
+                                    Background="#E83B121B"
+                                    BorderBrush="#88FB7185"
+                                    BorderThickness="1"
+                                    Padding="14,8,14,8">
+                                <Border.RenderTransform>
+                                    <TranslateTransform x:Name="WarningSlide" Y="16" />
+                                </Border.RenderTransform>
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="18" ShadowDepth="6" Direction="270" Opacity="0.40" Color="Black" />
+                                </Border.Effect>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xE7BA;"
+                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="12.5"
+                                               Foreground="#FDA4AF"
+                                               VerticalAlignment="Center"
+                                               Margin="0,0,8,0" />
+                                    <TextBlock x:Name="FullWarningText"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.8"
+                                               FontWeight="Medium"
+                                               Foreground="#FFE4E6"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Grid>
                 </Grid>
-
-                <ScrollViewer Grid.Row="1"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled"
-                              Padding="18,6,18,22">
-                    <StackPanel>
-                        <WrapPanel x:Name="SmallGrid" Orientation="Horizontal" HorizontalAlignment="Left" />
-                        <WrapPanel x:Name="WideGrid" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,18,0,0" />
-                    </StackPanel>
-                </ScrollViewer>
-            </Grid>
+            </Border>
         </Grid>
-    </Border>
+    </Grid>
 </Window>

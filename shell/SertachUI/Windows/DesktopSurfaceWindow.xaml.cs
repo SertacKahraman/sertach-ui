@@ -44,6 +44,7 @@ public partial class DesktopSurfaceWindow : Window
     private bool _isRunningNativeOleDrag;
     private string[]? _activeDragPaths;
     private WidgetGalleryWindow? _galleryWindow;
+    private DateTime _lastGalleryClosedUtc = DateTime.MinValue;
 
     // Marquee rubber-band selection
     private bool _marqueeActive;
@@ -295,11 +296,20 @@ public partial class DesktopSurfaceWindow : Window
         if (_disposed) return;
         if (_galleryWindow != null)
         {
-            _galleryWindow.Activate();
+            if (!_galleryWindow.IsClosing)
+            {
+                _galleryWindow.RequestClose();
+            }
             return;
         }
+        if ((DateTime.UtcNow - _lastGalleryClosedUtc).TotalMilliseconds < 280) return;
+
         _galleryWindow = new WidgetGalleryWindow(_controller, CanFitWidget);
-        _galleryWindow.Closed += (_, _) => _galleryWindow = null;
+        _galleryWindow.Closed += (_, _) =>
+        {
+            _lastGalleryClosedUtc = DateTime.UtcNow;
+            _galleryWindow = null;
+        };
         _galleryWindow.Show();
         _galleryWindow.Activate();
     }

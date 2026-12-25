@@ -154,7 +154,13 @@
     </Window.Resources>
 
     <!-- Root stays transparent when Mica Alt is active so real OS material shines through titlebar & sidebar -->
-    <Grid x:Name="RootGrid" Background="Transparent">
+    <Grid x:Name="RootGrid" Background="Transparent" RenderTransformOrigin="0.5,0.5">
+        <Grid.RenderTransform>
+            <TransformGroup>
+                <ScaleTransform x:Name="WindowScaleTransform" ScaleX="1" ScaleY="1" />
+                <TranslateTransform x:Name="WindowSlideTransform" X="0" Y="0" />
+            </TransformGroup>
+        </Grid.RenderTransform>
         <Grid.RowDefinitions>
             <RowDefinition Height="46" />
             <RowDefinition Height="*" />
@@ -297,7 +303,26 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   Margin="0,12,0,0">
-                        <StackPanel x:Name="NavRailHost" Orientation="Vertical" />
+                        <Grid>
+                            <StackPanel x:Name="NavRailHost" Orientation="Vertical" />
+                            <Border x:Name="NavActivePill"
+                                    Width="3"
+                                    Height="16"
+                                    CornerRadius="1.5"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Margin="1,0,0,0"
+                                    IsHitTestVisible="False"
+                                    RenderTransformOrigin="0.5,0.5"
+                                    Opacity="0">
+                                <Border.RenderTransform>
+                                    <TransformGroup>
+                                        <ScaleTransform x:Name="NavPillScale" ScaleX="1" ScaleY="1" />
+                                        <TranslateTransform x:Name="NavPillTranslate" Y="10" />
+                                    </TransformGroup>
+                                </Border.RenderTransform>
+                            </Border>
+                        </Grid>
                     </ScrollViewer>
                 </DockPanel>
             </Border>
@@ -314,9 +339,13 @@
                                   Padding="36,24,36,40">
                         <StackPanel x:Name="PageContentHost"
                                     MaxWidth="720"
-                                    HorizontalAlignment="Stretch">
+                                    HorizontalAlignment="Stretch"
+                                    RenderTransformOrigin="0.5,0">
                             <StackPanel.RenderTransform>
-                                <TranslateTransform x:Name="PageSlideTransform" Y="0" />
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="PageScaleTransform" ScaleX="1" ScaleY="1" />
+                                    <TranslateTransform x:Name="PageSlideTransform" X="0" Y="0" />
+                                </TransformGroup>
                             </StackPanel.RenderTransform>
                         </StackPanel>
                     </ScrollViewer>
@@ -332,9 +361,13 @@
                             Visibility="Collapsed"
                             Opacity="0"
                             IsHitTestVisible="False"
-                            MaxWidth="380">
+                            MaxWidth="380"
+                            RenderTransformOrigin="0.5,1">
                         <Border.RenderTransform>
-                            <TranslateTransform x:Name="ToastSlideTransform" Y="8" />
+                            <TransformGroup>
+                                <ScaleTransform x:Name="ToastScaleTransform" ScaleX="1" ScaleY="1" />
+                                <TranslateTransform x:Name="ToastSlideTransform" X="0" Y="14" />
+                            </TransformGroup>
                         </Border.RenderTransform>
                         <Border.Effect>
                             <DropShadowEffect BlurRadius="18"

@@ -79,6 +79,10 @@ internal sealed class ShellController : IDisposable
     public IslandEventMonitor IslandEvents { get; }
     public DownloadTrackerService DownloadTracker { get; }
     public IslandTimerService IslandTimer { get; }
+    public OtpCodeService OtpCodes { get; }
+    public NotificationCenterService Notifications { get; }
+    public AltTabHookService AltTabHook { get; }
+    public LauncherIndexService LauncherIndex { get; }
     public WidgetDataStore WidgetData { get; }
     public WeatherService Weather { get; }
     public CurrencyService Currency { get; }
@@ -89,6 +93,10 @@ internal sealed class ShellController : IDisposable
     private DockPreviewWindow? _dockPreview;
     private FlyoutMenuWindow? _flyoutMenu;
     private StatusFlyoutWindow? _statusFlyout;
+    private AltTabWindow? _altTabWindow;
+    private LauncherWindow? _launcherWindow;
+    private StartMenuWindow? _startMenuWindow;
+    private Action<bool>? _setLauncherHotkeyHandler;
 
     public TooltipHudWindow TooltipHud => GetTooltipHud();
     public DockPreviewWindow DockPreview => GetDockPreview();
@@ -132,6 +140,91 @@ internal sealed class ShellController : IDisposable
     {
         _statusFlyout ??= new StatusFlyoutWindow(this);
         return _statusFlyout;
+    }
+
+    private AltTabWindow GetAltTabWindow()
+    {
+        if (_altTabWindow == null)
+        {
+            _altTabWindow = new AltTabWindow(this, AltTabHook);
+            _altTabWindow.WindowActivateRequested += hwnd => WindowTracker.ActivateWindow(hwnd);
+            _altTabWindow.WindowCloseRequested += hwnd => WindowTracker.CloseWindow(hwnd);
+        }
+        return _altTabWindow;
+    }
+
+    private LauncherWindow GetLauncherWindow()
+    {
+        _launcherWindow ??= new LauncherWindow(this);
+        return _launcherWindow;
+    }
+
+    private StartMenuWindow GetStartMenuWindow()
+    {
+        _startMenuWindow ??= new StartMenuWindow(this);
+        return _startMenuWindow;
+    }
+
+    public void RegisterLauncherHotkeyHandler(Action<bool> handler) => _setLauncherHotkeyHandler = handler;
+
+    public void ToggleSpotlightLauncher(bool fromBarClick = false)
+    {
+        if (_disposed) return;
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout(immediate: true);
+        _altTabWindow?.ForceHideImmediate();
+        if (_startMenuWindow is { IsOpenOrVisible: true })
+        {
+            _startMenuWindow.DismissForHandoff();
+            GetLauncherWindow().OpenFromStartMenuSwitch();
+            return;
+        }
+        if (_startMenuWindow is { IsVisible: true }) _startMenuWindow.DismissForHandoff();
+        GetLauncherWindow().Toggle(fromBarClick);
+    }
+
+    public void ToggleStartMenu(bool fromBarClick = false)
+    {
+        if (_disposed) return;
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout(immediate: true);
+        _altTabWindow?.ForceHideImmediate();
+        if (_launcherWindow is { IsOpenOrVisible: true })
+        {
+            _launcherWindow.DismissForStartMenuHandoff();
+            GetStartMenuWindow().OpenFromLauncherHandoff();
+            return;
+        }
+        if (_launcherWindow is { IsVisible: true }) _launcherWindow.DismissForStartMenuHandoff();
+        GetStartMenuWindow().Toggle(fromBarClick);
+    }
+
+    public void HandoffStartMenuToLauncher(string initialQuery)
+    {
+        if (_disposed) return;
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout(immediate: true);
+        _altTabWindow?.ForceHideImmediate();
+        _startMenuWindow?.DismissForHandoff();
+        GetLauncherWindow().OpenFromStartMenuHandoff(initialQuery);
+    }
+
+    public void HandoffLauncherBackToStartMenu()
+    {
+        if (_disposed) return;
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout(immediate: true);
+        _altTabWindow?.ForceHideImmediate();
+        _launcherWindow?.DismissForStartMenuHandoff();
+        GetStartMenuWindow().OpenFromLauncherHandoff();
     }
     public NativeFlyoutPositioner NativeFlyouts { get; }
     public DynamicIslandWindow DynamicIsland { get; }
@@ -237,6 +330,19 @@ internal sealed class ShellController : IDisposable
         IslandEvents = new IslandEventMonitor(dispatcher, SystemStatus, PinnedStore.Settings);
         DownloadTracker = new DownloadTrackerService(dispatcher);
         IslandTimer = new IslandTimerService(dispatcher);
+        OtpCodes = new OtpCodeService(dispatcher);
+        Notifications = new NotificationCenterService();
+        Notifications.Changed += () => BroadcastUiState();
+        AltTabHook = new AltTabHookService(dispatcher);
+        LauncherIndex = new LauncherIndexService();
+        AltTabHook.TabPressed += reverse => GetAltTabWindow().OpenOrStep(reverse);
+        AltTabHook.AltReleased += () => _altTabWindow?.HandleAltReleased();
+        AltTabHook.StepRequested += delta => _altTabWindow?.StepSelection(delta);
+        AltTabHook.CloseSelectedRequested += () => _altTabWindow?.CloseSelectedWindow();
+        AltTabHook.CommitRequested += () => _altTabWindow?.CommitAndClose();
+        AltTabHook.CancelRequested += () => _altTabWindow?.CancelAndClose();
+        AltTabHook.SearchTriggerRequested += vk => _altTabWindow?.EnterSearchModeFromKey(vk);
+        AltTabHook.WinKeyPressed += () => ToggleStartMenu(fromBarClick: false);
 
         NativeFlyouts = new NativeFlyoutPositioner();
         WindowTracker.StartMenuOpened += hwnd => NativeFlyouts.NotifyStartMenuOpened(hwnd);
@@ -263,6 +369,19 @@ internal sealed class ShellController : IDisposable
         DynamicIsland.TimerCancelRequested += () => IslandTimer.Cancel();
         DynamicIsland.TimerDismissAlertRequested += () => IslandTimer.DismissFinishedAlert();
         DynamicIsland.OpenDownloadsFolderRequested += () => LaunchShellUri(DownloadTracker.DownloadsDirectory);
+        DynamicIsland.OtpCopied += code => OtpCodes.MarkSelfCopiedCode(code);
+        IslandEvents.ClipboardTextInterceptor = text => OtpCodes.TryHandleClipboardText(text);
+        OtpCodes.ToastCaptured += (app, title, body) =>
+        {
+            if (_disposed) return;
+            bool calOpen = _statusFlyout is { IsVisible: true, CurrentMode: StatusFlyoutMode.Calendar };
+            Notifications.AddNotification(app, title, body, isPanelOpen: calOpen);
+        };
+        OtpCodes.OtpDetected += evt =>
+        {
+            if (_disposed || _isFullscreen || !PinnedStore.Settings.IslandLiveOtp || Notifications.DoNotDisturb) return;
+            DynamicIsland.ShowOtpCode(evt);
+        };
 
         WindowTracker.AppsChanged += () =>
         {
@@ -291,7 +410,7 @@ internal sealed class ShellController : IDisposable
         };
         IslandEvents.HudRequested += hud =>
         {
-            if (_disposed || _isFullscreen) return;
+            if (_disposed || _isFullscreen || Notifications.DoNotDisturb) return;
             if (_statusFlyout is { IsVisible: true } && hud.Kind is IslandHudKind.Volume or IslandHudKind.Brightness)
             {
                 return;
@@ -441,6 +560,31 @@ internal sealed class ShellController : IDisposable
         _ = MediaSession.StartAsync();
         IslandEvents.Start();
         DownloadTracker.Start(PinnedStore.Settings.IslandLiveDownloads);
+        OtpCodes.Start(PinnedStore.Settings.IslandLiveOtp);
+        AltTabHook.SetAltTabEnabled(PinnedStore.Settings.AltTabEnabled);
+        AltTabHook.SetWinKeyEnabled(PinnedStore.Settings.CustomStartMenuEnabled);
+        if (PinnedStore.Settings.AltTabEnabled)
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (!_disposed && PinnedStore.Settings.AltTabEnabled) _ = GetAltTabWindow();
+            }, DispatcherPriority.ApplicationIdle);
+        }
+        LauncherIndex.WarmUpAsync(PinnedStore);
+        if (PinnedStore.Settings.LauncherEnabled)
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (!_disposed && PinnedStore.Settings.LauncherEnabled) _ = GetLauncherWindow();
+            }, DispatcherPriority.ApplicationIdle);
+        }
+        if (PinnedStore.Settings.CustomStartMenuEnabled)
+        {
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (!_disposed && PinnedStore.Settings.CustomStartMenuEnabled) _ = GetStartMenuWindow();
+            }, DispatcherPriority.ApplicationIdle);
+        }
         if (PinnedStore.Settings.WidgetPhotoPaths is { Count: > 0 })
         {
             _ = RefreshWidgetPhotosAsync();
@@ -472,6 +616,9 @@ internal sealed class ShellController : IDisposable
             DockPreview.HideImmediate();
             FlyoutMenu.Hide();
             StatusFlyout.CloseFlyout();
+            _altTabWindow?.ForceHideImmediate();
+            _launcherWindow?.ForceHideImmediate();
+            _startMenuWindow?.ForceHideImmediate();
             DynamicIsland.SetFullscreenHidden(true);
         }
         else
@@ -653,6 +800,17 @@ internal sealed class ShellController : IDisposable
         return pt.X >= rc.Left - 2 && pt.X <= rc.Right + 2 && pt.Y >= rc.Top - 2 && pt.Y <= rc.Bottom + 2;
     }
 
+    public bool IsPointInsideDock(Win32Native.POINT pt)
+    {
+        if (_bottomBoundsProvider == null) return false;
+        var rc = _bottomBoundsProvider();
+        if (rc.Right <= rc.Left || rc.Bottom <= rc.Top) return false;
+        return pt.X >= rc.Left - 2 && pt.X <= rc.Right + 2 && pt.Y >= rc.Top - 2 && pt.Y <= rc.Bottom + 2;
+    }
+
+    public bool IsPointInsideShellBar(Win32Native.POINT pt) =>
+        IsPointInsideStatusBar(pt) || IsPointInsideDock(pt);
+
     public void KeepStatusBarOnTop()
     {
         if (_topBarHwnd == IntPtr.Zero || _isFullscreen) return;
@@ -796,11 +954,24 @@ internal sealed class ShellController : IDisposable
 
     public void TriggerStartMenuFromBar()
     {
+        if (PinnedStore.Settings.CustomStartMenuEnabled)
+        {
+            ToggleStartMenu(fromBarClick: true);
+            return;
+        }
         _statusFlyout?.CloseFlyout();
         OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.StartMenu);
     }
 
-    public void TriggerWindowsSearchFromBar() => OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.Search);
+    public void TriggerWindowsSearchFromBar()
+    {
+        if (PinnedStore.Settings.LauncherEnabled)
+        {
+            ToggleSpotlightLauncher(fromBarClick: true);
+            return;
+        }
+        OpenNativeWindowsFlyout(NativeWindowsFlyoutKind.Search);
+    }
 
     public void AdjustVolumeFromBar(int volume)
     {
@@ -875,6 +1046,8 @@ internal sealed class ShellController : IDisposable
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
         StatusFlyout.CloseFlyout();
+        _launcherWindow?.ForceHideImmediate();
+        _startMenuWindow?.ForceHideImmediate();
 
         var statusRc = _topBoundsProvider?.Invoke() ?? default;
         var dockRc = _bottomBoundsProvider?.Invoke() ?? default;
@@ -887,6 +1060,8 @@ internal sealed class ShellController : IDisposable
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
         StatusFlyout.CloseFlyout();
+        _launcherWindow?.ForceHideImmediate();
+        _startMenuWindow?.ForceHideImmediate();
 
         if (_settingsWindow != null)
         {
@@ -950,6 +1125,8 @@ internal sealed class ShellController : IDisposable
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
         StatusFlyout.CloseFlyout();
+        _launcherWindow?.ForceHideImmediate();
+        _startMenuWindow?.ForceHideImmediate();
 
         bool reserveDock = string.Equals(PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
         _applyStatusBarEdge?.Invoke(nextInverted, true);
@@ -1217,7 +1394,42 @@ internal sealed class ShellController : IDisposable
         IslandEvents.UpdateSettings(PinnedStore.Settings);
         if (!PinnedStore.Settings.IslandHudEnabled) DynamicIsland.DismissHud();
         DownloadTracker.SetEnabled(PinnedStore.Settings.IslandLiveDownloads);
+        OtpCodes.SetEnabled(PinnedStore.Settings.IslandLiveOtp);
         if (!PinnedStore.Settings.IslandLiveTimer && IslandTimer.Current.IsActive) IslandTimer.Cancel();
+        BroadcastUiState();
+    }
+
+    public void SetAltTabEnabled(bool enabled)
+    {
+        PinnedStore.Settings.AltTabEnabled = enabled;
+        PinnedStore.SaveSettings();
+        AltTabHook.SetAltTabEnabled(enabled);
+        if (!enabled) _altTabWindow?.ForceHideImmediate();
+        BroadcastUiState();
+    }
+
+    public void SetLauncherEnabled(bool enabled)
+    {
+        PinnedStore.Settings.LauncherEnabled = enabled;
+        PinnedStore.SaveSettings();
+        _setLauncherHotkeyHandler?.Invoke(enabled);
+        if (!enabled) _launcherWindow?.ForceHideImmediate();
+        BroadcastUiState();
+    }
+
+    public void SetCustomStartMenuEnabled(bool enabled)
+    {
+        PinnedStore.Settings.CustomStartMenuEnabled = enabled;
+        PinnedStore.SaveSettings();
+        AltTabHook.SetWinKeyEnabled(enabled);
+        if (!enabled) _startMenuWindow?.ForceHideImmediate();
+        BroadcastUiState();
+    }
+
+    public void SetShowPhoneCompanion(bool show)
+    {
+        PinnedStore.Settings.ShowPhoneCompanion = show;
+        PinnedStore.SaveSettings();
         BroadcastUiState();
     }
 
@@ -1238,6 +1450,8 @@ internal sealed class ShellController : IDisposable
         DockPreview.HideImmediate();
         FlyoutMenu.Hide();
         StatusFlyout.CloseFlyout();
+        _launcherWindow?.ForceHideImmediate();
+        _startMenuWindow?.ForceHideImmediate();
 
         foreach (var reposition in _barRepositioners) reposition();
         UpdateDockWindowWidth();
@@ -1271,6 +1485,7 @@ internal sealed class ShellController : IDisposable
     private void ApplyLanguageRefresh()
     {
         _statusFlyout?.InvalidateLocalizedCaches();
+        LauncherIndex.InvalidateLocalizedEntries();
         SystemStatus.InvalidateLocalizedCache();
         WindowTracker.RefreshNow();
         DesktopItems.RefreshNow();
@@ -1285,11 +1500,20 @@ internal sealed class ShellController : IDisposable
         return !SystemStatusService.ReadSystemUsesLightTheme();
     }
 
-    private double GetTopBarBottomDip() =>
+    internal double GetTopBarBottomDip() =>
         _topBarBottomDipProvider?.Invoke() ?? (Monitors.ResolveTargetMonitor().DipTop + AppBarManager.TopBarDipHeight);
 
-    private double GetBottomBarTopDip() =>
+    internal double GetBottomBarTopDip() =>
         _bottomBarTopDipProvider?.Invoke() ?? (Monitors.ResolveTargetMonitor().DipBottom - AppBarManager.BottomBarDipHeight);
+
+    internal double GetBottomBarBottomDip()
+    {
+        var mon = Monitors.ResolveTargetMonitor();
+        double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
+        var rc = _bottomBoundsProvider?.Invoke() ?? default;
+        if (rc.Bottom > rc.Top) return rc.Bottom / sy;
+        return mon.DipTop + AppBarManager.BottomBarDipHeight;
+    }
 
     private static void LaunchShellUri(string target)
     {
@@ -1351,10 +1575,17 @@ internal sealed class ShellController : IDisposable
         _dockPreview?.Close();
         _flyoutMenu?.Close();
         _statusFlyout?.Close();
+        _altTabWindow?.Close();
+        _altTabWindow = null;
+        _launcherWindow?.Close();
+        _launcherWindow = null;
+        _startMenuWindow?.Close();
+        _startMenuWindow = null;
         _settingsWindow?.Close();
         _settingsWindow = null;
         NativeFlyouts.Dispose();
         DynamicIsland.Close();
+        AltTabHook.Dispose();
         WindowTracker.Dispose();
         DesktopItems.Dispose();
         ShellContextMenu.Dispose();
@@ -1362,6 +1593,7 @@ internal sealed class ShellController : IDisposable
         IslandEvents.Dispose();
         DownloadTracker.Dispose();
         IslandTimer.Dispose();
+        OtpCodes.Dispose();
         Weather.Dispose();
         SystemStatus.Dispose();
         DesktopGuard.Dispose();

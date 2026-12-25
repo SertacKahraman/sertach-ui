@@ -51,6 +51,8 @@ public partial class SettingsWindow : Window
 
     private IntPtr _hwnd;
     private SettingsTab _activeTab = SettingsTab.General;
+    private int _previousTabIndex = -1;
+    private bool _navPillInitialized;
     private bool _isDark = true;
     private bool _hasSystemBackdrop;
     private string _searchQuery = string.Empty;
@@ -109,10 +111,19 @@ public partial class SettingsWindow : Window
 
         IsVisibleChanged += (_, _) => SyncTelemetryTimer();
 
+        Loaded += (_, _) =>
+        {
+            WindowScaleTransform.ScaleX = 1.0;
+            WindowScaleTransform.ScaleY = 1.0;
+            SpringMotion.AnimateFrom(this, "win.y", 8.0, 0.0, SpringPreset.Smooth, v => WindowSlideTransform.Y = v);
+            SpringMotion.AnimateFrom(this, "win.opacity", 0.0, 1.0, SpringPreset.Smooth with { Precision = 0.005 }, v => RootGrid.Opacity = Math.Clamp(v, 0.0, 1.0));
+        };
+
         Closed += (_, _) =>
         {
             _telemetryTimer.Stop();
             _toastTimer.Stop();
+            SpringMotion.CancelByOwner(this);
         };
 
         PreviewKeyDown += HandleWindowPreviewKeyDown;
@@ -128,14 +139,17 @@ public partial class SettingsWindow : Window
     public void SelectTab(int tabIndex)
     {
         if (!Enum.IsDefined(typeof(SettingsTab), tabIndex)) return;
+        int prevIdx = (int)_activeTab;
+        _previousTabIndex = prevIdx;
         _activeTab = (SettingsTab)tabIndex;
+        int dir = tabIndex >= prevIdx ? 1 : -1;
         if (!string.IsNullOrEmpty(_searchQuery))
         {
             ClearSearchInternal(rebuild: false);
         }
         ContentScroll.ScrollToTop();
         BuildNavRail();
-        BuildActiveContent(animate: true);
+        BuildActiveContent(animate: true, slideDirection: dir);
     }
 
     public void RefreshView()
@@ -423,22 +437,6 @@ public partial class SettingsWindow : Window
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            if (selected)
-            {
-                var indicator = new Border
-                {
-                    Width = 3,
-                    Height = 16,
-                    CornerRadius = new CornerRadius(1.5),
-                    Background = AccentBrush(),
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(1, 0, 0, 0),
-                };
-                Grid.SetColumnSpan(indicator, 2);
-                row.Children.Add(indicator);
-            }
-
             var glyph = new TextBlock
             {
                 Text = item.Glyph,
@@ -487,6 +485,10 @@ public partial class SettingsWindow : Window
             btn.Click += (_, _) =>
             {
                 if (!inSearch && _activeTab == item.Tab) return;
+                int prevIdx = _previousTabIndex >= 0 ? _previousTabIndex : (int)_activeTab;
+                int nextIdx = (int)item.Tab;
+                int dir = nextIdx >= prevIdx ? 1 : -1;
+                _previousTabIndex = (int)_activeTab;
                 _activeTab = item.Tab;
                 if (inSearch)
                 {
@@ -494,14 +496,43 @@ public partial class SettingsWindow : Window
                 }
                 ContentScroll.ScrollToTop();
                 BuildNavRail();
-                BuildActiveContent(animate: true);
+                BuildActiveContent(animate: true, slideDirection: dir);
             };
 
             NavRailHost.Children.Add(btn);
         }
+
+        // Gliding accent indicator pill
+        NavActivePill.Background = AccentBrush();
+        var opPreset = SpringPreset.Snappy with { Precision = 0.004 };
+        if (inSearch)
+        {
+            SpringMotion.Animate(this, "nav.pill.op", NavActivePill.Opacity, 0.0, opPreset, v => NavActivePill.Opacity = Math.Clamp(v, 0.0, 1.0));
+        }
+        else
+        {
+            int idx = (int)_activeTab;
+            double targetY = idx * 39.0 + 10.0;
+            if (!_navPillInitialized)
+            {
+                NavPillTranslate.Y = targetY;
+                NavPillScale.ScaleY = 1.0;
+                NavActivePill.Opacity = 1.0;
+                _navPillInitialized = true;
+            }
+            else
+            {
+                SpringMotion.Animate(this, "nav.pill.y", NavPillTranslate.Y, targetY, SpringPreset.Smooth, v => NavPillTranslate.Y = v);
+                SpringMotion.Animate(this, "nav.pill.op", NavActivePill.Opacity, 1.0, opPreset, v => NavActivePill.Opacity = Math.Clamp(v, 0.0, 1.0));
+                if (Math.Abs(NavPillTranslate.Y - targetY) > 1.0)
+                {
+                    SpringMotion.AnimateFrom(this, "nav.pill.sy", 1.25, 1.0, SpringPreset.Snappy with { Precision = 0.005 }, v => NavPillScale.ScaleY = v);
+                }
+            }
+        }
     }
 
-    private void BuildActiveContent(bool animate)
+    private void BuildActiveContent(bool animate, int slideDirection = 0)
     {
         _telemetryTimer.Stop();
         _ramMetricText = null;
@@ -540,13 +571,18 @@ public partial class SettingsWindow : Window
 
         if (animate)
         {
-            AnimatePageEntrance();
+            AnimatePageEntrance(slideDirection);
         }
         else
         {
+            SpringMotion.Cancel(this, "page.op");
+            SpringMotion.Cancel(this, "page.y");
+            SpringMotion.Cancel(this, "page.sc");
             PageContentHost.BeginAnimation(OpacityProperty, null);
             PageSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
             PageContentHost.Opacity = 1;
+            PageScaleTransform.ScaleX = 1;
+            PageScaleTransform.ScaleY = 1;
             PageSlideTransform.Y = 0;
         }
     }
@@ -566,15 +602,18 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void AnimatePageEntrance()
+    private void AnimatePageEntrance(int slideDirection)
     {
         PageContentHost.BeginAnimation(OpacityProperty, null);
         PageSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
 
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = EaseOut };
-        var slide = new DoubleAnimation(6, 0, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
-        PageContentHost.BeginAnimation(OpacityProperty, fade);
-        PageSlideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+        SpringMotion.Cancel(this, "page.sc");
+        PageScaleTransform.ScaleX = 1.0;
+        PageScaleTransform.ScaleY = 1.0;
+
+        double fromY = slideDirection >= 0 ? 12.0 : -12.0;
+        SpringMotion.AnimateFrom(this, "page.y", fromY, 0.0, SpringPreset.Smooth, v => PageSlideTransform.Y = v);
+        SpringMotion.AnimateFrom(this, "page.op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.005 }, v => PageContentHost.Opacity = Math.Clamp(v, 0.0, 1.0));
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -586,10 +625,12 @@ public partial class SettingsWindow : Window
         ToastText.Text = message;
         ToastBanner.Visibility = Visibility.Visible;
 
-        var fade = new DoubleAnimation(1, TimeSpan.FromMilliseconds(170)) { EasingFunction = EaseOut };
-        var slide = new DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = EaseOut };
-        ToastBanner.BeginAnimation(OpacityProperty, fade);
-        ToastSlideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+        SpringMotion.Cancel(this, "toast.sc");
+        ToastScaleTransform.ScaleX = 1.0;
+        ToastScaleTransform.ScaleY = 1.0;
+
+        SpringMotion.Animate(this, "toast.op", ToastBanner.Opacity, 1.0, SpringPreset.Snappy with { Precision = 0.005 }, v => ToastBanner.Opacity = Math.Clamp(v, 0.0, 1.0));
+        SpringMotion.Animate(this, "toast.y", ToastSlideTransform.Y, 0.0, SpringPreset.Snappy, v => ToastSlideTransform.Y = v);
 
         _toastTimer.Stop();
         _toastTimer.Start();
@@ -597,17 +638,18 @@ public partial class SettingsWindow : Window
 
     private void HideToast()
     {
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
-        var slide = new DoubleAnimation(8, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
-        fade.Completed += (_, _) =>
+        SpringMotion.Cancel(this, "toast.sc");
+        ToastScaleTransform.ScaleX = 1.0;
+        ToastScaleTransform.ScaleY = 1.0;
+
+        SpringMotion.Animate(this, "toast.y", ToastSlideTransform.Y, 14.0, SpringPreset.QuickExit, v => ToastSlideTransform.Y = v, initialVelocity: 60.0);
+        SpringMotion.Animate(this, "toast.op", ToastBanner.Opacity, 0.0, SpringPreset.QuickExit with { Precision = 0.035 }, v => ToastBanner.Opacity = Math.Clamp(v, 0.0, 1.0), () =>
         {
             if (!_toastTimer.IsEnabled)
             {
                 ToastBanner.Visibility = Visibility.Collapsed;
             }
-        };
-        ToastBanner.BeginAnimation(OpacityProperty, fade);
-        ToastSlideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
+        }, initialVelocity: -3.0);
     }
 
     private static void OpenPathSafe(string path)

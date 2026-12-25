@@ -42,9 +42,17 @@ internal static class Win32Native
     public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_HOTKEY = 0x0312;
     public const uint WM_CLIPBOARDUPDATE = 0x031D;
+    public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
+    public const uint WM_SYSKEYDOWN = 0x0104;
     public const uint WM_SYSKEYUP = 0x0105;
     public const uint WM_USER = 0x0400;
+
+    public const uint LLKHF_INJECTED = 0x10;
+    public const uint LLKHF_ALTDOWN = 0x20;
+
+    public const uint PW_CLIENTONLY = 0x00000001;
+    public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
     public const int PBT_APMPOWERSTATUSCHANGE = 0x000A;
     public const int DBT_DEVICEARRIVAL = 0x8000;
@@ -125,8 +133,23 @@ internal static class Win32Native
     public const uint INPUT_KEYBOARD = 1;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const ushort VK_TAB = 0x09;
+    public const ushort VK_RETURN = 0x0D;
+    public const ushort VK_SHIFT = 0x10;
+    public const ushort VK_CONTROL = 0x11;
+    public const ushort VK_MENU = 0x12;
+    public const ushort VK_ESCAPE = 0x1B;
+    public const ushort VK_SPACE = 0x20;
+    public const uint MAPVK_VK_TO_CHAR = 2;
+    public const ushort VK_LEFT = 0x25;
+    public const ushort VK_UP = 0x26;
+    public const ushort VK_RIGHT = 0x27;
+    public const ushort VK_DOWN = 0x28;
+    public const ushort VK_DELETE = 0x2E;
     public const ushort VK_LWIN = 0x5B;
+    public const ushort VK_RWIN = 0x5C;
     public const ushort VK_LSHIFT = 0xA0;
+    public const ushort VK_LMENU = 0xA4;
+    public const ushort VK_RMENU = 0xA5;
     public const ushort VK_D = 0x44;
     public const ushort VK_S = 0x53;
     public const ushort VK_P = 0x50;
@@ -137,14 +160,26 @@ internal static class Win32Native
     // SHGetFileInfo & Shell ImageList
     public const uint SHGFI_ICON = 0x000000100;
     public const uint SHGFI_LARGEICON = 0x000000000;
+    public const uint SHGFI_USEFILEATTRIBUTES = 0x000000010;
     public const uint SHGFI_PIDL = 0x000000008;
     public const uint SHGFI_SYSICONINDEX = 0x000004000;
+    public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
     public const int SHIL_EXTRALARGE = 0x2;
     public const int SHIL_JUMBO = 0x4;
     public const int ILD_TRANSPARENT = 0x1;
 
     // Recycle Bin
     public static readonly Guid FOLDERID_RecycleBinFolder = new("B7534046-3ECB-4C18-BE4E-64CD4CB7D6AC");
+    public static readonly Guid FOLDERID_AppsFolder = new("1E87508D-89C2-42F0-8A7E-645A0F50CA58");
+    public static readonly Guid BHID_EnumItems = new("94F60519-2850-4924-AA5A-D15E84868039");
+    public static readonly Guid IID_IShellItem = new("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+    public static readonly Guid IID_IEnumShellItems = new("70629033-E363-4A28-A567-0DB78006E6D7");
+    public static readonly Guid IID_IShellItemImageFactory = new("BCC18B79-BA16-442F-80C4-8A59C30C463B");
+    public const uint SIGDN_NORMALDISPLAY = 0x00000000;
+    public const uint SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
+    public const uint SIIGBF_RESIZETOFIT = 0x00;
+    public const uint SIIGBF_BIGGERSIZEOK = 0x01;
+    public const uint SIIGBF_ICONONLY = 0x04;
     public const uint SHERB_NOCONFIRMATION = 0x00000001;
     public const uint SHERB_NOPROGRESSUI = 0x00000002;
     public const uint SHERB_NOSOUND = 0x00000004;
@@ -346,6 +381,15 @@ internal static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -625,6 +669,62 @@ internal static class Win32Native
     [DllImport("shell32.dll")]
     public static extern int SHGetKnownFolderIDList(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppidl);
 
+    [ComImport]
+    [Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IShellItem
+    {
+        [PreserveSig]
+        int BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object? ppv);
+        [PreserveSig]
+        int GetParent(out IShellItem ppsi);
+        [PreserveSig]
+        int GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string? ppszName);
+        [PreserveSig]
+        int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        [PreserveSig]
+        int Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+
+    [ComImport]
+    [Guid("70629033-E363-4A28-A567-0DB78006E6D7")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IEnumShellItems
+    {
+        [PreserveSig]
+        int Next(uint celt, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IShellItem[] rgelt, out uint pceltFetched);
+        [PreserveSig]
+        int Skip(uint celt);
+        [PreserveSig]
+        int Reset();
+        [PreserveSig]
+        int Clone(out IEnumShellItems ppenum);
+    }
+
+    [ComImport]
+    [Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IShellItemImageFactory
+    {
+        [PreserveSig]
+        int GetImage(PSIZE size, uint flags, out IntPtr phbm);
+    }
+
+    [DllImport("shell32.dll")]
+    public static extern int SHGetKnownFolderItem(
+        ref Guid rfid,
+        uint flags,
+        IntPtr hToken,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object? ppv);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHCreateItemFromParsingName(
+        string pszPath,
+        IntPtr pbc,
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object? ppv);
+
     [DllImport("shell32.dll")]
     public static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
 
@@ -717,6 +817,15 @@ internal static class Win32Native
 
     [DllImport("gdi32.dll")]
     public static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
+
+    [DllImport("user32.dll")]
+    public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
+
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
     [DllImport("ole32.dll")]
     public static extern void CoTaskMemFree(IntPtr pv);

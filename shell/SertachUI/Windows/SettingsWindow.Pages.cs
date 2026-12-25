@@ -47,7 +47,11 @@ public partial class SettingsWindow
         PageContentHost.Children.Add(CreateSettingsGroup(
             rowsHaveIcons: true,
             BuildAutostartRow(),
-            BuildTaskbarGuardRow()));
+            BuildTaskbarGuardRow(),
+            BuildAltTabRow(),
+            BuildLauncherRow(),
+            BuildStartMenuRow(),
+            BuildPhoneCompanionRow()));
 
         // Emergency Recovery
         AddSectionHeading(Loc.T("settings.recovery.section"));
@@ -173,6 +177,58 @@ public partial class SettingsWindow
             CreateToggleControl(taskbarHidden, nextVal =>
             {
                 _controller.SetWindowsTaskbarHidden(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildAltTabRow()
+    {
+        bool altTabEnabled = _controller.PinnedStore.Settings.AltTabEnabled;
+        return CreateSettingRow(
+            "\uE8A9",
+            Loc.T("settings.altTab.title"),
+            Loc.T("settings.altTab.subtitle"),
+            CreateToggleControl(altTabEnabled, nextVal =>
+            {
+                _controller.SetAltTabEnabled(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildLauncherRow()
+    {
+        bool launcherEnabled = _controller.PinnedStore.Settings.LauncherEnabled;
+        return CreateSettingRow(
+            "\uE721",
+            Loc.T("settings.launcher.title"),
+            Loc.T("settings.launcher.subtitle"),
+            CreateToggleControl(launcherEnabled, nextVal =>
+            {
+                _controller.SetLauncherEnabled(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildStartMenuRow()
+    {
+        bool startEnabled = _controller.PinnedStore.Settings.CustomStartMenuEnabled;
+        return CreateSettingRow(
+            "\uE782",
+            Loc.T("settings.startMenu.title"),
+            Loc.T("settings.startMenu.subtitle"),
+            CreateToggleControl(startEnabled, nextVal =>
+            {
+                _controller.SetCustomStartMenuEnabled(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildPhoneCompanionRow()
+    {
+        bool showPhone = _controller.PinnedStore.Settings.ShowPhoneCompanion;
+        return CreateSettingRow(
+            "\uE8EA",
+            Loc.T("settings.phoneCompanion.title"),
+            Loc.T("settings.phoneCompanion.subtitle"),
+            CreateToggleControl(showPhone, nextVal =>
+            {
+                _controller.SetShowPhoneCompanion(nextVal);
             }));
     }
 
@@ -641,7 +697,8 @@ public partial class SettingsWindow
         PageContentHost.Children.Add(CreateSettingsGroup(
             rowsHaveIcons: true,
             BuildIslandDownloadsRow(),
-            BuildIslandTimerRow()));
+            BuildIslandTimerRow(),
+            BuildIslandOtpRow()));
     }
 
     private FrameworkElement BuildIslandMasterRow()
@@ -690,6 +747,56 @@ public partial class SettingsWindow
             {
                 _controller.UpdateIslandHudSettings(s => s.IslandLiveTimer = nextVal);
             }));
+    }
+
+    private FrameworkElement BuildIslandOtpRow()
+    {
+        var shortcuts = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        shortcuts.Children.Add(CreateButton(
+            Loc.T("otp.setupGmail"),
+            ButtonVariant.Secondary,
+            () => OpenShellTargetSafe("https://mail.google.com/mail/u/0/#settings/general"),
+            margin: new Thickness(0, 0, 8, 4)));
+        shortcuts.Children.Add(CreateButton(
+            Loc.T("otp.setupWinNotif"),
+            ButtonVariant.Secondary,
+            () => OpenShellTargetSafe("ms-settings:notifications"),
+            margin: new Thickness(0, 0, 8, 4)));
+        shortcuts.Children.Add(CreateButton(
+            Loc.T("otp.setupPhoneLink"),
+            ButtonVariant.Secondary,
+            () =>
+            {
+                if (!OpenShellTargetSafe("ms-phone:"))
+                {
+                    OpenShellTargetSafe("ms-settings:mobile-devices");
+                }
+            },
+            margin: new Thickness(0, 0, 0, 4)));
+
+        return CreateSettingRow(
+            "\uE8D7",
+            Loc.T("settings.live.otpTitle"),
+            Loc.T("settings.live.otpDesc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.IslandLiveOtp, nextVal =>
+            {
+                _controller.UpdateIslandHudSettings(s => s.IslandLiveOtp = nextVal);
+            }),
+            belowContent: shortcuts,
+            allowVerticalCenter: false);
+    }
+
+    private static bool OpenShellTargetSafe(string uri)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = uri, UseShellExecute = true });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -900,6 +1007,10 @@ public partial class SettingsWindow
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.lang.moreActions"), Loc.T("settings.lang.moreActionsDesc"), "language folder reload windows", BuildLanguageActionsRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.autostart.title"), Loc.T("settings.autostart.subOn"), "autostart startup boot windows başlat", BuildAutostartRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.taskbar.title"), Loc.T("settings.taskbar.subtitle"), "taskbar görev çubuğu hide", BuildTaskbarGuardRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.altTab.title"), Loc.T("settings.altTab.subtitle"), "alt tab switcher window pencere değiştirici", BuildAltTabRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.launcher.title"), Loc.T("settings.launcher.subtitle"), "spotlight raycast search launcher arama alt space başlat", BuildLauncherRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.startMenu.title"), Loc.T("settings.startMenu.subtitle"), "start menu başlat menüsü windows win key", BuildStartMenuRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.phoneCompanion.title"), Loc.T("settings.phoneCompanion.subtitle"), "phone link telefon bağlantısı android iphone companion", BuildPhoneCompanionRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.recovery.title"), Loc.T("settings.recovery.subtitle"), "recovery exit restore kurtarma ctrl alt shift r", BuildRecoveryRow),
 
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.title"), Loc.T("settings.monitor.subtitle"), "monitor display screen ekran dpi", () =>
@@ -950,6 +1061,7 @@ public partial class SettingsWindow
                     settings.IslandHudCapsLock, settings.IslandHudEnabled, v => _controller.UpdateIslandHudSettings(s => s.IslandHudCapsLock = v))),
             new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.downloadsTitle"), Loc.T("settings.live.downloadsDesc"), "download indirme live", BuildIslandDownloadsRow),
             new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.timerTitle"), Loc.T("settings.live.timerDesc"), "timer pomodoro zamanlayıcı sayaç", BuildIslandTimerRow),
+            new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.otpTitle"), Loc.T("settings.live.otpDesc"), "otp 2fa login code doğrulama giriş kod", BuildIslandOtpRow),
 
             new(SettingsTab.About, Loc.T("settings.tab.about"), Loc.T("settings.about.configDir"), _controller.PinnedStore.DataDirectory, "config settings folder ayar klasör", () =>
                 BuildDiagnosticPathRow("\uE8B7", Loc.T("settings.about.configDir"), _controller.PinnedStore.DataDirectory)),

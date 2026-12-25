@@ -90,6 +90,7 @@ internal sealed class IslandEventMonitor : IDisposable
     private string _lastNetSsid = string.Empty;
 
     public event Action<IslandHudNotification>? HudRequested;
+    public Func<string, bool>? ClipboardTextInterceptor { get; set; }
 
     public IslandEventMonitor(
         Dispatcher dispatcher,
@@ -575,6 +576,7 @@ internal sealed class IslandEventMonitor : IDisposable
             {
                 string text = (System.Windows.Clipboard.GetText() ?? string.Empty).Trim();
                 if (string.IsNullOrWhiteSpace(text)) return;
+                if (ClipboardTextInterceptor != null && ClipboardTextInterceptor(text)) return;
                 string singleLine = text.Replace("\r", " ").Replace("\n", " ");
                 while (singleLine.Contains("  ")) singleLine = singleLine.Replace("  ", " ");
                 if (singleLine.Length > 34) singleLine = singleLine.Substring(0, 34) + "…";

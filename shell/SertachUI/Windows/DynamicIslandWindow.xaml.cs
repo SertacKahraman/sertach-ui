@@ -103,11 +103,12 @@ public partial class DynamicIslandWindow : Window
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             long ex = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
             long baseEx = ex | Win32Native.WS_EX_TOOLWINDOW | Win32Native.WS_EX_NOACTIVATE;
-            if (!HasAnyExpandableActivity && !_hudActive) baseEx |= Win32Native.WS_EX_TRANSPARENT;
+            if (!HasAnyExpandableActivity && !_hudActive && !_otpActive) baseEx |= Win32Native.WS_EX_TRANSPARENT;
             Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(baseEx));
         };
 
         InitializeHud();
+        InitializeOtp();
 
         _hoverCheckTimer = new DispatcherTimer
         {
@@ -184,7 +185,7 @@ public partial class DynamicIslandWindow : Window
             {
                 Collapse();
             }
-            else if (!_hudActive && !_isExpanded && hadMedia)
+            else if (!_hudActive && !_otpActive && !_isExpanded && hadMedia)
             {
                 SyncRestingActivityVisual(animated: true);
             }
@@ -192,7 +193,7 @@ public partial class DynamicIslandWindow : Window
             return;
         }
 
-        if (!_hudActive && !_isExpanded)
+        if (!_hudActive && !_otpActive && !_isExpanded)
         {
             SetClickThrough(false);
         }
@@ -234,12 +235,12 @@ public partial class DynamicIslandWindow : Window
             TimelineRow.Visibility = Visibility.Collapsed;
         }
 
-        if (!hadMedia && !_isExpanded && !_hudActive)
+        if (!hadMedia && !_isExpanded && !_hudActive && !_otpActive)
         {
             SyncRestingActivityVisual(animated: true);
         }
 
-        if (_isPlaying && !_isFullscreenHidden && !_hudActive && _activeCompactMode == LiveActivityMode.Media)
+        if (_isPlaying && !_isFullscreenHidden && !_hudActive && !_otpActive && _activeCompactMode == LiveActivityMode.Media)
         {
             StartEqAnimations();
         }
@@ -349,6 +350,7 @@ public partial class DynamicIslandWindow : Window
     public void CollapseImmediate()
     {
         ResetHudStateImmediate();
+        ResetOtpStateImmediate();
         CancelScrubIfActive();
         _hoverCheckTimer.Stop();
         bool wasExpanded = _isExpanded;
@@ -541,6 +543,11 @@ public partial class DynamicIslandWindow : Window
 
     private void OnIslandMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
+        if (_otpActive)
+        {
+            OnOtpHoverEnter();
+            return;
+        }
         if (_hudActive)
         {
             OnHudHoverEnter();

@@ -42,6 +42,10 @@ public partial class NativeDockWindow : Window
     private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
     private static readonly CubicEase EaseOut = new() { EasingMode = EasingMode.EaseOut };
 
+    private static bool _nativeSearchIconsLoaded;
+    private static BitmapImage? _nativeSearchIconDark;
+    private static BitmapImage? _nativeSearchIconLight;
+
     private sealed class DockSlot
     {
         public int VisualIndex { get; init; }
@@ -754,15 +758,188 @@ public partial class NativeDockWindow : Window
         return grid;
     }
 
-    private static UIElement BuildWindowsSearchIcon(bool isDark) => new TextBlock
+    private static BitmapImage? LoadNativeWindowsSearchIcon(bool isDark)
     {
-        Text = "\uE721",
-        FontFamily = FluentIconFont,
-        FontSize = 25,
-        Foreground = new SolidColorBrush(isDark ? Color.FromArgb(232, 255, 255, 255) : Color.FromArgb(230, 30, 41, 59)),
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center,
-    };
+        if (!_nativeSearchIconsLoaded)
+        {
+            _nativeSearchIconsLoaded = true;
+            try
+            {
+                string sysAppsDir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    "SystemApps");
+
+                string? iconsDir = System.IO.Path.Combine(
+                    sysAppsDir,
+                    "MicrosoftWindows.Client.Core_cw5n1h2txyewy",
+                    "StartMenu",
+                    "Assets",
+                    "SearchIcons");
+
+                if (!Directory.Exists(iconsDir))
+                {
+                    iconsDir = null;
+                    if (Directory.Exists(sysAppsDir))
+                    {
+                        foreach (string dir in Directory.EnumerateDirectories(sysAppsDir, "MicrosoftWindows.Client.Core*"))
+                        {
+                            string candidate = System.IO.Path.Combine(dir, "StartMenu", "Assets", "SearchIcons");
+                            if (Directory.Exists(candidate))
+                            {
+                                iconsDir = candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (iconsDir != null)
+                {
+                    _nativeSearchIconDark = TryLoadIconFile(
+                        iconsDir,
+                        "SearchIconOffDark.scale-400.png",
+                        "SearchIconOffDark.scale-200.png",
+                        "SearchIconOffDark.scale-100.png");
+                    _nativeSearchIconLight = TryLoadIconFile(
+                        iconsDir,
+                        "SearchIconOffLight.scale-400.png",
+                        "SearchIconOffLight.scale-200.png",
+                        "SearchIconOffLight.scale-100.png");
+                }
+            }
+            catch
+            {
+                // Fall back silently to minimal WPF vector icon on restricted or older Windows builds.
+            }
+        }
+
+        return isDark ? _nativeSearchIconDark : _nativeSearchIconLight;
+    }
+
+    private static BitmapImage? TryLoadIconFile(string dir, params string[] candidates)
+    {
+        foreach (string name in candidates)
+        {
+            string fullPath = System.IO.Path.Combine(dir, name);
+            if (!File.Exists(fullPath)) continue;
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(fullPath);
+                using var ms = new MemoryStream(bytes);
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.StreamSource = ms;
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.EndInit();
+                bmp.Freeze();
+                return bmp;
+            }
+            catch
+            {
+                // Try next scale candidate.
+            }
+        }
+
+        return null;
+    }
+
+    private static UIElement BuildWindowsSearchIcon(bool isDark)
+    {
+        BitmapImage? nativeBmp = LoadNativeWindowsSearchIcon(isDark);
+        if (nativeBmp != null)
+        {
+            var img = new Image
+            {
+                Source = nativeBmp,
+                Width = 30,
+                Height = 30,
+                Margin = new Thickness(1, 0, 0, 1),
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    Opacity = isDark ? 0.35 : 0.18,
+                    BlurRadius = 4,
+                    ShadowDepth = 1.2,
+                    Direction = 270,
+                },
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            return img;
+        }
+
+        var strokeBrush = new LinearGradientBrush(
+            new GradientStopCollection
+            {
+                new(isDark ? Color.FromArgb(0xF2, 0xF8, 0xFA, 0xFC) : Color.FromArgb(0xEA, 0x1E, 0x29, 0x3B), 0.00),
+                new(isDark ? Color.FromArgb(0xDC, 0xD8, 0xE2, 0xEE) : Color.FromArgb(0xDC, 0x33, 0x41, 0x55), 1.00),
+            })
+        {
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = new Point(3, 3),
+            EndPoint = new Point(21, 21),
+        };
+        if (strokeBrush.CanFreeze) strokeBrush.Freeze();
+
+        var canvas = new Canvas
+        {
+            Width = 24,
+            Height = 24,
+            SnapsToDevicePixels = false,
+            UseLayoutRounding = false,
+        };
+
+        var ring = new Ellipse
+        {
+            Width = 13.5,
+            Height = 13.5,
+            Stroke = strokeBrush,
+            StrokeThickness = 2.1,
+            Fill = Brushes.Transparent,
+        };
+        Canvas.SetLeft(ring, 3.75);
+        Canvas.SetTop(ring, 3.75);
+        canvas.Children.Add(ring);
+
+        canvas.Children.Add(new Line
+        {
+            X1 = 15.6,
+            Y1 = 15.6,
+            X2 = 20.1,
+            Y2 = 20.1,
+            Stroke = strokeBrush,
+            StrokeThickness = 2.15,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+        });
+
+        var viewbox = new Viewbox
+        {
+            Width = 23.5,
+            Height = 23.5,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            SnapsToDevicePixels = false,
+            Child = canvas,
+        };
+
+        if (isDark)
+        {
+            viewbox.Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                Opacity = 0.25,
+                BlurRadius = 3,
+                ShadowDepth = 1,
+                Direction = 270,
+            };
+        }
+
+        return viewbox;
+    }
 
     private UIElement BuildAppIconVisual(DockAppDto app, string iconStyle)
     {

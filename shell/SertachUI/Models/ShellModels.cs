@@ -244,6 +244,24 @@ public sealed class ShellSettingsDto
     [JsonPropertyName("islandLiveTimer")]
     public bool IslandLiveTimer { get; set; } = true;
 
+    [JsonPropertyName("islandLiveOtp")]
+    public bool IslandLiveOtp { get; set; } = true;
+
+    [JsonPropertyName("altTabEnabled")]
+    public bool AltTabEnabled { get; set; } = true;
+
+    [JsonPropertyName("launcherEnabled")]
+    public bool LauncherEnabled { get; set; } = true;
+
+    [JsonPropertyName("customStartMenuEnabled")]
+    public bool CustomStartMenuEnabled { get; set; } = true;
+
+    [JsonPropertyName("showPhoneCompanion")]
+    public bool ShowPhoneCompanion { get; set; } = true;
+
+    [JsonPropertyName("startPinnedAppIds")]
+    public List<string>? StartPinnedAppIds { get; set; }
+
     [JsonPropertyName("showCalendarWidget")]
     public bool ShowCalendarWidget { get; set; } = true;
 

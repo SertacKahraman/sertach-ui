@@ -23,6 +23,7 @@ namespace SertachUI.Windows;
 public partial class NativeTopBarWindow : Window
 {
     private const int EmergencyRestoreHotkeyId = 0x5201;
+    private const int LauncherHotkeyId = 0x5202;
 
     private readonly ShellController _controller;
     private readonly AppBarManager _appBarManager;
@@ -35,6 +36,8 @@ public partial class NativeTopBarWindow : Window
     private bool _disposed;
     private bool _isLeftDarkBg = true;
     private bool _isRightDarkBg = true;
+    private bool _dndStateInitialized;
+    private bool _lastDndState;
 
     internal NativeTopBarWindow(ShellController controller, Action requestShutdown)
     {
@@ -138,6 +141,9 @@ public partial class NativeTopBarWindow : Window
             Win32Native.MOD_CONTROL | Win32Native.MOD_ALT | Win32Native.MOD_SHIFT,
             Win32Native.VK_R);
         ShellLogger.Info($"Emergency hotkey registered={hk}");
+
+        _controller.RegisterLauncherHotkeyHandler(ApplyLauncherHotkey);
+        ApplyLauncherHotkey(_controller.PinnedStore.Settings.LauncherEnabled);
 
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         _appBarManager.Register(this, reserveWorkArea: true);
@@ -245,6 +251,50 @@ public partial class NativeTopBarWindow : Window
         SearchBtn.Foreground = rightFg;
         ControlCenterBtn.Foreground = rightFg;
         ClockBtn.Foreground = rightFg;
+        bool dndOn = _controller.Notifications.DoNotDisturb;
+        DndIndicatorGlyph.Foreground = new SolidColorBrush(_isRightDarkBg ? Color.FromRgb(165, 180, 252) : Color.FromRgb(79, 70, 229));
+        if (!_dndStateInitialized)
+        {
+            _dndStateInitialized = true;
+            _lastDndState = dndOn;
+            DndIndicatorGlyph.Visibility = dndOn ? Visibility.Visible : Visibility.Collapsed;
+            DndIndicatorGlyph.Opacity = dndOn ? 1.0 : 0.0;
+            DndIndicatorScale.ScaleX = 1.0;
+            DndIndicatorScale.ScaleY = 1.0;
+            DndIndicatorRotate.Angle = 0.0;
+        }
+        else if (dndOn != _lastDndState)
+        {
+            _lastDndState = dndOn;
+            SpringMotion.CancelByOwner(DndIndicatorGlyph);
+            if (dndOn)
+            {
+                DndIndicatorGlyph.Visibility = Visibility.Visible;
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.01 }, v => DndIndicatorGlyph.Opacity = Math.Clamp(v, 0.0, 1.0));
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.sc", 0.5, 1.0, SpringPreset.Snappy with { Precision = 0.005 }, v =>
+                {
+                    DndIndicatorScale.ScaleX = v;
+                    DndIndicatorScale.ScaleY = v;
+                });
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.rot", -28.0, 0.0, SpringPreset.Snappy, v => DndIndicatorRotate.Angle = v);
+            }
+            else
+            {
+                double curOp = DndIndicatorGlyph.Opacity;
+                double curSc = DndIndicatorScale.ScaleX;
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.op", curOp, 0.0, SpringPreset.QuickExit with { Precision = 0.02 }, v => DndIndicatorGlyph.Opacity = Math.Clamp(v, 0.0, 1.0), () =>
+                {
+                    if (!_lastDndState) DndIndicatorGlyph.Visibility = Visibility.Collapsed;
+                });
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.sc", curSc, 0.55, SpringPreset.QuickExit with { Precision = 0.005 }, v =>
+                {
+                    DndIndicatorScale.ScaleX = v;
+                    DndIndicatorScale.ScaleY = v;
+                });
+                SpringMotion.AnimateFrom(DndIndicatorGlyph, "tb.dnd.rot", 0.0, -20.0, SpringPreset.QuickExit, v => DndIndicatorRotate.Angle = v);
+            }
+        }
+        NotifUnreadDot.Visibility = (!dndOn && _controller.Notifications.UnreadCount > 0) ? Visibility.Visible : Visibility.Collapsed;
         CcBottomPill.Fill = new SolidColorBrush(_isRightDarkBg ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(52, 15, 23, 42));
 
         // Volume icon
@@ -364,8 +414,26 @@ public partial class NativeTopBarWindow : Window
     private void NetworkBtn_Click(object sender, RoutedEventArgs e) =>
         _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Wifi, GetElementScreenCenterX(NetworkBtn), fromStatusBar: true);
 
-    private void SearchBtn_Click(object sender, RoutedEventArgs e) =>
+    private void ApplyLauncherHotkey(bool enabled)
+    {
+        if (_hwnd == IntPtr.Zero || _disposed) return;
+        Win32Native.UnregisterHotKey(_hwnd, LauncherHotkeyId);
+        if (enabled)
+        {
+            bool ok = Win32Native.RegisterHotKey(_hwnd, LauncherHotkeyId, Win32Native.MOD_ALT, Win32Native.VK_SPACE);
+            ShellLogger.Info($"Launcher hotkey (Alt+Space) registered={ok}");
+        }
+    }
+
+    private void SearchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_controller.PinnedStore.Settings.LauncherEnabled)
+        {
+            _controller.ToggleSpotlightLauncher(fromBarClick: true);
+            return;
+        }
         _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.Search, GetElementScreenCenterX(SearchBtn), fromStatusBar: true);
+    }
 
     private void ControlCenterBtn_Click(object sender, RoutedEventArgs e) =>
         _controller.OpenStatusFlyoutFromBar(StatusFlyoutMode.ControlCenter, GetElementScreenCenterX(ControlCenterBtn), fromStatusBar: true);
@@ -454,6 +522,13 @@ public partial class NativeTopBarWindow : Window
             return IntPtr.Zero;
         }
 
+        if (msg == Win32Native.WM_HOTKEY && wParam.ToInt32() == LauncherHotkeyId)
+        {
+            handled = true;
+            _controller.ToggleSpotlightLauncher();
+            return IntPtr.Zero;
+        }
+
         if (msg == (int)Win32Native.WM_DPICHANGED)
         {
             MonitorService.Current?.NotifyDpiChanged();
@@ -475,11 +550,13 @@ public partial class NativeTopBarWindow : Window
         if (_disposed) return;
         _disposed = true;
         _clockTimer.Stop();
+        SpringMotion.CancelByOwner(DndIndicatorGlyph);
         _controller.NativeTopBarStateChanged -= OnControllerStateChanged;
 
         if (_hwnd != IntPtr.Zero)
         {
             Win32Native.UnregisterHotKey(_hwnd, EmergencyRestoreHotkeyId);
+            Win32Native.UnregisterHotKey(_hwnd, LauncherHotkeyId);
         }
 
         _appBarManager.Dispose();

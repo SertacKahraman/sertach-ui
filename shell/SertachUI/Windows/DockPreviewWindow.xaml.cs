@@ -87,7 +87,11 @@ public partial class DockPreviewWindow : Window
             ApplyDwmChrome(_isDark);
         };
 
-        Closed += (_, _) => UnregisterAllThumbnails();
+        Closed += (_, _) =>
+        {
+            SpringMotion.CancelByOwner(this);
+            UnregisterAllThumbnails();
+        };
     }
 
     internal void ShowRunningAppPreviews(
@@ -139,6 +143,7 @@ public partial class DockPreviewWindow : Window
     public void HideImmediate()
     {
         _leaveHideTimer.Stop();
+        SpringMotion.CancelByOwner(this);
         UnregisterAllThumbnails();
         _activeWindows.Clear();
         if (IsVisible) Hide();
@@ -200,15 +205,21 @@ public partial class DockPreviewWindow : Window
         InvalidateMeasure();
         UpdateLayout();
 
+        var dpi = VisualTreeHelper.GetDpi(this);
         double w = ActualWidth > 0 ? ActualWidth : (perCardWidth * count + 12);
         double h = ActualHeight > 0 ? ActualHeight : (thumbHeight + 34);
         double minX = mon.DipLeft + 10;
         double minY = mon.DipTop + 10;
 
-        Left = Math.Clamp(_lastAnchorDipX - w / 2.0, minX, Math.Max(minX, mon.DipRight - w - 10));
-        Top = _placeBelow
+        double targetLeft = Math.Clamp(_lastAnchorDipX - w / 2.0, minX, Math.Max(minX, mon.DipRight - w - 10));
+        double targetTop = _placeBelow
             ? Math.Clamp(_lastBarEdgeDipY + 4, minY, Math.Max(minY, mon.DipBottom - h - 10))
             : Math.Max(minY, _lastBarEdgeDipY - h - 4);
+
+        SpringMotion.Cancel(this, "prev.left");
+        SpringMotion.Cancel(this, "prev.top");
+        Left = dpi.DpiScaleX > 0 ? Math.Round(targetLeft * dpi.DpiScaleX) / dpi.DpiScaleX : Math.Round(targetLeft);
+        Top = dpi.DpiScaleY > 0 ? Math.Round(targetTop * dpi.DpiScaleY) / dpi.DpiScaleY : Math.Round(targetTop);
 
         // Sync live DWM thumbnails immediately and once more after layout render pass
         RegisterAndPositionThumbnails();

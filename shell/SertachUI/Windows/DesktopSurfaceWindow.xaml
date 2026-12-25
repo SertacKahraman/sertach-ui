@@ -8,12 +8,14 @@
         AllowsTransparency="False"
         Background="Transparent"
         ShowInTaskbar="False"
-        Topmost="False">
+        Topmost="False"
+        FocusVisualStyle="{x:Null}">
     <!-- Alpha 1/255 root ensures DWM transparent empty-desktop clicks, right-clicks, marquee & OLE drops work reliably -->
     <Grid x:Name="RootSurface"
           Background="#01000000"
           AllowDrop="True"
           Focusable="True"
+          FocusVisualStyle="{x:Null}"
           ClipToBounds="True">
         <Canvas x:Name="DesktopIconsCanvas" Panel.ZIndex="10" />
         <Canvas x:Name="WidgetLayerCanvas" Panel.ZIndex="15" />

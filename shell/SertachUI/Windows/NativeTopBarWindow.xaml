@@ -249,20 +249,43 @@
                     </Canvas>
                 </Button>
 
-                <!-- 9. Single-line Date & Clock -->
+                <!-- 9. Single-line Date & Clock + DND / Unread Dot -->
                 <Button x:Name="ClockBtn"
                         Padding="6,0"
                         Style="{StaticResource BarIconBtn}"
                         Click="ClockBtn_Click"
                         MouseEnter="ClockBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
-                    <TextBlock x:Name="ClockText"
-                               FontFamily="Segoe UI Variable Text, Segoe UI"
-                               FontSize="12"
-                               FontWeight="Medium"
-                               Margin="6,0"
-                               VerticalAlignment="Center"
-                               Foreground="{Binding Foreground, ElementName=ClockBtn}" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+                        <TextBlock x:Name="ClockText"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center"
+                                   Foreground="{Binding Foreground, ElementName=ClockBtn}" />
+                        <TextBlock x:Name="DndIndicatorGlyph"
+                                   Text="&#xE708;"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   FontSize="10"
+                                   Margin="5,0,0,0"
+                                   VerticalAlignment="Center"
+                                   RenderTransformOrigin="0.5,0.5"
+                                   Visibility="Collapsed">
+                            <TextBlock.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="DndIndicatorScale" ScaleX="1" ScaleY="1" />
+                                    <RotateTransform x:Name="DndIndicatorRotate" Angle="0" />
+                                </TransformGroup>
+                            </TextBlock.RenderTransform>
+                        </TextBlock>
+                        <Ellipse x:Name="NotifUnreadDot"
+                                 Width="5"
+                                 Height="5"
+                                 Margin="5,0,0,0"
+                                 Fill="#38BDF8"
+                                 VerticalAlignment="Center"
+                                 Visibility="Collapsed" />
+                    </StackPanel>
                 </Button>
             </StackPanel>
         </Grid>

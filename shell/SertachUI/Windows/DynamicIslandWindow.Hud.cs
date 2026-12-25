@@ -90,7 +90,7 @@ public partial class DynamicIslandWindow
     internal void ShowHud(IslandHudNotification n)
     {
         if (_isFullscreenHidden || !IsVisible) return;
-        if (_isExpanded) return; // never interrupt the user while interacting with the expanded media card
+        if (_isExpanded || _otpActive) return; // never interrupt an active Login Code or expanded card
 
         bool inPlace = _hudActive && _hudCurrent != null && _hudCurrent.Kind == n.Kind && SupportsInPlaceUpdate(n.Kind);
         _hudCurrent = n;
