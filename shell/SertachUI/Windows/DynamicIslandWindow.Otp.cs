@@ -96,8 +96,9 @@ public partial class DynamicIslandWindow
         string cleanCode = evt.Code.Trim();
         if (cleanCode.Length is < 4 or > 8) return;
 
-        // Yield HUD / expanded card cleanly so the Login Code takes priority immediately.
+        // Yield HUD / screenshot / expanded card cleanly so the Login Code takes priority immediately.
         if (_hudActive) ResetHudStateImmediate();
+        if (_shotActive) ResetScreenshotStateImmediate();
         if (_isExpanded) CollapseForOtp();
 
         int seq = ++_otpSessionSeq;
@@ -134,17 +135,17 @@ public partial class DynamicIslandWindow
         OtpTitleText.Text = Loc.T("otp.title");
         OtpSourceText.Text = string.IsNullOrWhiteSpace(evt.SourceLabel) ? Loc.T("otp.title") : evt.SourceLabel;
 
-        OtpKeyBadge.Background = new SolidColorBrush(OtpBlueBadgeBg);
-        OtpKeyBadge.BorderBrush = new SolidColorBrush(OtpBlueBadgeBorder);
-        OtpKeyGlyph.Foreground = new SolidColorBrush(OtpBlue);
+        OtpKeyBadge.Background = new SolidColorBrush(Color.FromArgb(34, IslandAccentSky.R, IslandAccentSky.G, IslandAccentSky.B));
+        OtpKeyBadge.BorderBrush = new SolidColorBrush(Color.FromArgb(54, IslandAccentSky.R, IslandAccentSky.G, IslandAccentSky.B));
+        OtpKeyGlyph.Foreground = new SolidColorBrush(IslandAccentSky);
         OtpKeyScale.ScaleX = 1.0;
         OtpKeyScale.ScaleY = 1.0;
 
-        OtpCopyButton.Background = new SolidColorBrush(OtpBlue);
+        OtpCopyButton.Background = new SolidColorBrush(IslandAccentSky);
         OtpCopyButton.Cursor = System.Windows.Input.Cursors.Hand;
         OtpCopyCheck.Visibility = Visibility.Collapsed;
         OtpCopyText.Text = Loc.T("otp.copy");
-        OtpCopyText.Foreground = new SolidColorBrush(OtpCopyDarkInk);
+        OtpCopyText.Foreground = new SolidColorBrush(IslandAccentOnSky);
         OtpCopyScale.ScaleX = 1.0;
         OtpCopyScale.ScaleY = 1.0;
 
@@ -155,8 +156,8 @@ public partial class DynamicIslandWindow
         double fontSize = cleanCode.Length >= 7 ? 23 : 26;
         foreach (char ch in cleanCode)
         {
-            var bgBrush = new SolidColorBrush(Color.FromArgb(0, 34, 197, 94));
-            var borderBrush = new SolidColorBrush(Color.FromArgb(0, 52, 211, 153));
+            var bgBrush = new SolidColorBrush(IslandGlass(0x16, 0x10));
+            var borderBrush = new SolidColorBrush(IslandGlass(0x22, 0x1A));
             var scale = new ScaleTransform(0.84, 0.84);
             var translate = new TranslateTransform(0.0, 12.0);
             var group = new TransformGroup();
@@ -180,7 +181,7 @@ public partial class DynamicIslandWindow
                     FontFamily = OtpDigitFont,
                     FontSize = fontSize,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Color.FromArgb(248, 255, 255, 255)),
+                    Foreground = new SolidColorBrush(IslandInk(248, 242)),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 },
@@ -234,13 +235,8 @@ public partial class DynamicIslandWindow
         if (!_otpActive || _otpCopied) return;
         if (OtpCopyButton.Background is SolidColorBrush b && !b.IsFrozen)
         {
-            b.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(OtpBlueHover, TimeSpan.FromMilliseconds(110)));
+            b.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(IslandAccentSkyHover, TimeSpan.FromMilliseconds(110)));
         }
-        SpringMotion.Animate(_otpSpringOwner, "otp.copy.sc", OtpCopyScale.ScaleX, 1.04, SpringPreset.Snappy with { Precision = 0.002 }, v =>
-        {
-            OtpCopyScale.ScaleX = v;
-            OtpCopyScale.ScaleY = v;
-        });
     }
 
     private void OnOtpCopyMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
@@ -248,13 +244,8 @@ public partial class DynamicIslandWindow
         if (!_otpActive || _otpCopied) return;
         if (OtpCopyButton.Background is SolidColorBrush b && !b.IsFrozen)
         {
-            b.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(OtpBlue, TimeSpan.FromMilliseconds(120)));
+            b.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(IslandAccentSky, TimeSpan.FromMilliseconds(120)));
         }
-        SpringMotion.Animate(_otpSpringOwner, "otp.copy.sc", OtpCopyScale.ScaleX, 1.0, SpringPreset.Snappy with { Precision = 0.002 }, v =>
-        {
-            OtpCopyScale.ScaleX = v;
-            OtpCopyScale.ScaleY = v;
-        });
     }
 
     private void OnOtpCopyClick(object sender, MouseButtonEventArgs e)

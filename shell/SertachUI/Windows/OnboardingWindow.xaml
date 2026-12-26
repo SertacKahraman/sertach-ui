@@ -1,0 +1,153 @@
+<Window x:Class="SertachUI.Windows.OnboardingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Sertach UI"
+        Width="640"
+        Height="500"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        Topmost="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        PreviewKeyDown="Window_PreviewKeyDown">
+    <!-- Fixed outer transparent stage: morphs ShellSurface smoothly with zero HWND resize jitter -->
+    <Grid Background="{x:Null}">
+        <Grid x:Name="StageRoot"
+              Width="376"
+              Height="330"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="StageScale" ScaleX="1" ScaleY="1" />
+                    <TranslateTransform x:Name="StageTranslate" X="0" Y="0" />
+                </TransformGroup>
+            </Grid.RenderTransform>
+
+            <!-- Decoupled sibling shadow keeps ClearType text razor-sharp -->
+            <Border CornerRadius="24"
+                    Background="#E60E1015"
+                    IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="34"
+                                      ShadowDepth="10"
+                                      Direction="270"
+                                      Opacity="0.52"
+                                      Color="#000000" />
+                </Border.Effect>
+            </Border>
+
+            <Border x:Name="ShellSurface"
+                    CornerRadius="24"
+                    BorderThickness="1"
+                    ClipToBounds="True"
+                    RenderOptions.ClearTypeHint="Enabled"
+                    MouseLeftButtonDown="ShellSurface_MouseLeftButtonDown">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="58" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Subtle top-right close glyph -->
+                    <Border x:Name="CloseBtn"
+                            Grid.Row="0"
+                            Width="26"
+                            Height="26"
+                            CornerRadius="13"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Margin="0,14,14,0"
+                            Panel.ZIndex="10"
+                            Background="Transparent"
+                            Tag="interactive"
+                            Cursor="Hand"
+                            MouseEnter="CloseBtn_MouseEnter"
+                            MouseLeave="CloseBtn_MouseLeave"
+                            MouseLeftButtonDown="Button_SwallowDown"
+                            MouseLeftButtonUp="CloseBtn_Click">
+                        <TextBlock x:Name="CloseGlyph"
+                                   Text="&#xE711;"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   FontSize="9.5"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+
+                    <!-- Step Content Viewport -->
+                    <Grid x:Name="StepViewport"
+                          Grid.Row="0"
+                          Margin="0,28,0,4"
+                          ClipToBounds="True">
+                        <StackPanel x:Name="StepHost"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                    </Grid>
+
+                    <!-- Minimal Footer: Skip/Back | Morphing Dots | Next/Start -->
+                    <Grid Grid.Row="1" Margin="24,0,24,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border x:Name="LeftActionBtn"
+                                Grid.Column="0"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Center"
+                                Height="32"
+                                Padding="10,0"
+                                CornerRadius="10"
+                                Background="Transparent"
+                                Tag="interactive"
+                                Cursor="Hand"
+                                MouseEnter="LeftActionBtn_MouseEnter"
+                                MouseLeave="LeftActionBtn_MouseLeave"
+                                MouseLeftButtonDown="Button_SwallowDown"
+                                MouseLeftButtonUp="LeftActionBtn_Click">
+                            <TextBlock x:Name="LeftActionText"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="12.5"
+                                       VerticalAlignment="Center" />
+                        </Border>
+
+                        <StackPanel x:Name="DotsHost"
+                                    Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    Tag="interactive" />
+
+                        <Border x:Name="NextBtn"
+                                Grid.Column="2"
+                                Height="34"
+                                CornerRadius="17"
+                                Padding="20,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Tag="interactive"
+                                Cursor="Hand"
+                                RenderOptions.ClearTypeHint="Enabled"
+                                MouseEnter="NextBtn_MouseEnter"
+                                MouseLeave="NextBtn_MouseLeave"
+                                MouseLeftButtonDown="Button_SwallowDown"
+                                MouseLeftButtonUp="NextBtn_Click">
+                            <TextBlock x:Name="NextBtnText"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

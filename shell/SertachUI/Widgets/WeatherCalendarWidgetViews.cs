@@ -7,6 +7,7 @@ using System.Windows.Shapes;
 using SertachUI.Services;
 using static SertachUI.Widgets.WidgetVisualHelper;
 using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using Orientation = System.Windows.Controls.Orientation;
 using Path = System.Windows.Shapes.Path;
@@ -38,7 +39,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
             Background = Solid("#FF3B30"),
             BorderBrush = SolidAlpha(26, 0, 0, 0),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(12, 7, 10, 7),
+            Padding = new Thickness(15, 8, 12, 7),
         };
         var headerGrid = new Grid();
         _monthBtnText = new TextBlock
@@ -80,7 +81,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
-        _grid = new UniformGrid { Columns = 7, Margin = new Thickness(9, 5, 9, 8) };
+        _grid = new UniformGrid { Columns = 7, Margin = new Thickness(9, 4, 9, 7) };
         Grid.SetRow(_grid, 1);
         root.Children.Add(_grid);
 
@@ -119,7 +120,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
                 FontFamily = UiFont,
                 FontSize = 8.4,
                 FontWeight = FontWeights.Bold,
-                Foreground = i >= 5 ? Solid("#94A3B8") : Solid("#64748B"),
+                Foreground = i >= 5 ? Solid("#64748B") : Solid("#475569"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             });
@@ -135,9 +136,9 @@ internal sealed class CalendarWidgetView : BaseWidgetView
             int col = (offset + d - 1) % 7;
             var cell = new Border
             {
-                Width = 17,
-                Height = 17,
-                CornerRadius = new CornerRadius(8.5),
+                Width = 16.5,
+                Height = 16.5,
+                CornerRadius = new CornerRadius(8.25),
                 Background = isToday ? Solid("#FF3B30") : Brushes.Transparent,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -147,7 +148,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
                     FontFamily = UiFont,
                     FontSize = 9.2,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = isToday ? Brushes.White : col >= 5 ? Solid("#94A3B8") : Solid("#1E293B"),
+                    Foreground = isToday ? Brushes.White : col >= 5 ? Solid("#64748B") : Solid("#0F172A"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 },
@@ -170,7 +171,7 @@ internal sealed class TodayDateWidgetView : BaseWidgetView
 
     public TodayDateWidgetView()
     {
-        var grid = new Grid { Margin = new Thickness(16) };
+        var grid = new Grid { Margin = new Thickness(16, 15, 16, 15) };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -178,19 +179,19 @@ internal sealed class TodayDateWidgetView : BaseWidgetView
         _weekday = new TextBlock
         {
             FontFamily = UiFont,
-            FontSize = 11.5,
+            FontSize = 10.5,
             FontWeight = FontWeights.Bold,
             Foreground = Solid("#FFE4E6"),
         };
-        _dayNum = new TextBlock
+        _dayNum = EnableTabularNums(new TextBlock
         {
             FontFamily = DisplayFont,
             FontSize = 60,
             FontWeight = FontWeights.ExtraBold,
             Foreground = Brushes.White,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, -4, 0, -4),
-        };
+            Margin = new Thickness(-2, -6, 0, -4),
+        });
         _monthYear = new TextBlock
         {
             FontFamily = UiFont,
@@ -216,8 +217,7 @@ internal sealed class TodayDateWidgetView : BaseWidgetView
     {
         var now = DateTime.Today;
         var cul = GetCurrentCulture();
-        string wd = now.ToString("dddd", cul);
-        _weekday.Text = char.ToUpper(wd[0], cul) + wd[1..];
+        _weekday.Text = now.ToString("dddd", cul).ToUpper(cul);
         _dayNum.Text = now.Day.ToString();
         string my = now.ToString("MMM yyyy", cul);
         _monthYear.Text = char.ToUpper(my[0], cul) + my[1..];
@@ -268,21 +268,21 @@ internal sealed class WeatherWidgetView : BaseWidgetView
         };
         cityRow.Children.Add(_city);
         cityRow.Children.Add(CreateNavigationArrowIcon(9.0));
-        _temp = new TextBlock
+        _temp = EnableTabularNums(new TextBlock
         {
             FontFamily = DisplayFont,
             FontSize = 40,
             FontWeight = FontWeights.Light,
             Foreground = Brushes.White,
-            Margin = new Thickness(0, -2, 0, 0),
-        };
+            Margin = new Thickness(-2, -3, 0, 0),
+        });
         top.Children.Add(cityRow);
         top.Children.Add(_temp);
         Grid.SetRow(top, 0);
         content.Children.Add(top);
 
         var bot = new StackPanel();
-        _iconHost = new Border { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 3) };
+        _iconHost = new Border { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-4, 0, 0, 2) };
         _desc = new TextBlock
         {
             FontFamily = UiFont,
@@ -349,8 +349,16 @@ internal sealed class WeatherWidgetView : BaseWidgetView
         }
         else if (w.IsDay && w.Code <= 1)
         {
-            var halo = new Ellipse { Width = 84, Height = 84, Fill = SolidAlpha(60, 255, 225, 125) };
-            Canvas.SetRight(halo, -24); Canvas.SetTop(halo, -24);
+            var glow = Freeze(new RadialGradientBrush
+            {
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(0x55, 0xFF, 0xE1, 0x7D), 0.0),
+                    new GradientStop(Color.FromArgb(0x00, 0xFF, 0xE1, 0x7D), 1.0),
+                },
+            });
+            var halo = new Ellipse { Width = 104, Height = 104, Fill = glow };
+            Canvas.SetRight(halo, -32); Canvas.SetTop(halo, -32);
             _ambient.Children.Add(halo);
         }
         else if (!w.IsDay && w.Code <= 2)
@@ -419,11 +427,35 @@ internal sealed class WeatherForecastWidgetView : BaseWidgetView
 
         var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
-        _humidity = new TextBlock { FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(200, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Right };
-        _wind = new TextBlock { FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(200, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2, 0, 0) };
-        meta.Children.Add(_humidity);
-        meta.Children.Add(_wind);
-        _temp = new TextBlock { FontFamily = DisplayFont, FontSize = 35, FontWeight = FontWeights.Light, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+        var humRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        humRow.Children.Add(new Viewbox
+        {
+            Width = 9.5,
+            Height = 9.5,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = MakeVectorPath("M6,1.2 C6,1.2 1.8,6.2 1.8,8.8 A4.2,4.2 0 0,0 10.2,8.8 C10.2,6.2 6,1.2 6,1.2 Z", SolidAlpha(215, 255, 255, 255)),
+        });
+        _humidity = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(215, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
+        humRow.Children.Add(_humidity);
+
+        var windRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2.5, 0, 0) };
+        windRow.Children.Add(new Viewbox
+        {
+            Width = 10.5,
+            Height = 10.5,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = MakeVectorPath("M1.5,5.5 H8.5 A1.5,1.5 0 1,0 7,4 M1.5,8.5 H11 A1.5,1.5 0 1,1 9.5,10 M1.5,11.5 H6.5", null, SolidAlpha(215, 255, 255, 255), 1.3),
+        });
+        _wind = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(215, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
+        windRow.Children.Add(_wind);
+
+        meta.Children.Add(humRow);
+        meta.Children.Add(windRow);
+        _temp = EnableTabularNums(new TextBlock { FontFamily = DisplayFont, FontSize = 35, FontWeight = FontWeights.Light, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
         right.Children.Add(meta);
         right.Children.Add(_temp);
         header.Children.Add(right);
@@ -431,9 +463,17 @@ internal sealed class WeatherForecastWidgetView : BaseWidgetView
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
-        _daysGrid = new UniformGrid { Columns = 5, Margin = new Thickness(0, 10, 0, 0) };
-        Grid.SetRow(_daysGrid, 1);
-        root.Children.Add(_daysGrid);
+        var daysWrap = new Border
+        {
+            BorderBrush = SolidAlpha(36, 255, 255, 255),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Margin = new Thickness(0, 9, 0, 0),
+            Padding = new Thickness(0, 6, 0, 0),
+        };
+        _daysGrid = new UniformGrid { Columns = 5 };
+        daysWrap.Child = _daysGrid;
+        Grid.SetRow(daysWrap, 1);
+        root.Children.Add(daysWrap);
 
         _card = CreateCardShell(330, 158, ResolveWeatherBrush(1, true), SolidAlpha(46, 255, 255, 255), 26);
         _card.Child = root;
@@ -453,16 +493,18 @@ internal sealed class WeatherForecastWidgetView : BaseWidgetView
         _card.BorderBrush = w.IsDay ? SolidAlpha(44, 255, 255, 255) : SolidAlpha(32, 255, 255, 255);
         _city.Text = w.City;
         _desc.Text = WeatherService.DescribeWeatherCode(w.Code);
-        _humidity.Text = $"💧 {w.Humidity}%";
-        _wind.Text = $"💨 {w.WindKmh} km/h";
+        _humidity.Text = $"{w.Humidity}%";
+        _wind.Text = $"{w.WindKmh} km/h";
         _temp.Text = $"{WeatherService.ToUnitTemp(w.TempC, unit)}°";
 
         _daysGrid.Children.Clear();
         var list = w.Daily.Count > 0 ? w.Daily.Take(5).ToList() : Enumerable.Range(0, 5).Select(i =>
             new DailyWeatherItem { DateIso = DateTime.Today.AddDays(i).ToString("yyyy-MM-dd"), Code = w.Code, HighC = w.HighC, LowC = w.LowC }).ToList();
 
-        foreach (var d in list)
+        for (int idx = 0; idx < list.Count; idx++)
         {
+            var d = list[idx];
+            bool isToday = idx == 0;
             string lbl = DateTime.TryParseExact(d.DateIso, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
                 ? dt.ToString("ddd", cul)
                 : d.DateIso;
@@ -474,28 +516,39 @@ internal sealed class WeatherForecastWidgetView : BaseWidgetView
                 Text = lbl,
                 FontFamily = UiFont,
                 FontSize = 9.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = SolidAlpha(205, 255, 255, 255),
+                FontWeight = isToday ? FontWeights.Bold : FontWeights.SemiBold,
+                Foreground = isToday ? Brushes.White : SolidAlpha(205, 255, 255, 255),
                 HorizontalAlignment = HorizontalAlignment.Center,
             });
-            var ic = CreateMatteWeatherIcon(d.Code, true, 22, 20);
+            var ic = CreateMatteWeatherIcon(d.Code, true, 22, 19);
             ic.Margin = new Thickness(0, 4, 0, 4);
             st.Children.Add(ic);
-            st.Children.Add(new TextBlock
+            var temps = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            temps.Children.Add(EnableTabularNums(new TextBlock
             {
                 Text = $"{WeatherService.ToUnitTemp(d.HighC, unit)}°",
                 FontFamily = UiFont,
                 FontSize = 10.5,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White,
-                HorizontalAlignment = HorizontalAlignment.Center,
-            });
+            }));
+            temps.Children.Add(EnableTabularNums(new TextBlock
+            {
+                Text = $"{WeatherService.ToUnitTemp(d.LowC, unit)}°",
+                FontFamily = UiFont,
+                FontSize = 9.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = SolidAlpha(172, 255, 255, 255),
+                Margin = new Thickness(3.5, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Bottom,
+            }));
+            st.Children.Add(temps);
             _daysGrid.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(14),
-                Background = SolidAlpha(46, 0, 0, 0),
-                Margin = new Thickness(2.5, 0, 2.5, 0),
-                Padding = new Thickness(0, 6, 0, 6),
+                CornerRadius = new CornerRadius(12),
+                Background = isToday ? SolidAlpha(28, 255, 255, 255) : Brushes.Transparent,
+                Margin = new Thickness(2, 0, 2, 0),
+                Padding = new Thickness(0, 5, 0, 5),
                 Child = st,
             });
         }
@@ -513,7 +566,10 @@ internal sealed class SunMoonWidgetView : BaseWidgetView
     private readonly WeatherService _weather;
     private readonly TextBlock _city;
     private readonly TextBlock _moonPct;
+    private readonly Path _elapsedArc;
+    private readonly Ellipse _sunGlow;
     private readonly Ellipse _sunDot;
+    private readonly Viewbox _nightMoon;
     private readonly TextBlock _sunrise;
     private readonly TextBlock _sunset;
 
@@ -532,55 +588,120 @@ internal sealed class SunMoonWidgetView : BaseWidgetView
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = SolidAlpha(218, 254, 243, 199),
+            Foreground = SolidAlpha(224, 241, 245, 249),
             MaxWidth = 82,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        _moonPct = new TextBlock
+        var moonRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        moonRow.Children.Add(new Viewbox
+        {
+            Width = 10,
+            Height = 10,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 3.5, 0),
+            Child = MakeVectorPath("M12,3 A9,9 0 1,0 21,15.5 A7.5,7.5 0 0,1 12,3 Z", SolidAlpha(218, 226, 232, 240)),
+        });
+        _moonPct = EnableTabularNums(new TextBlock
         {
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = SolidAlpha(218, 254, 243, 199),
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
+            Foreground = SolidAlpha(224, 241, 245, 249),
+        });
+        moonRow.Children.Add(_moonPct);
         header.Children.Add(_city);
-        header.Children.Add(_moonPct);
+        header.Children.Add(moonRow);
         Grid.SetRow(header, 0);
         grid.Children.Add(header);
 
         var arcCanvas = new Canvas { Width = 130, Height = 66, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        arcCanvas.Children.Add(new Line { X1 = 8, Y1 = 58, X2 = 122, Y2 = 58, Stroke = SolidAlpha(52, 255, 255, 255), StrokeThickness = 1 });
+        arcCanvas.Children.Add(new Line { X1 = 8, Y1 = 58, X2 = 122, Y2 = 58, Stroke = SolidAlpha(62, 255, 255, 255), StrokeThickness = 1 });
         var arc = new Path
         {
             Data = Geometry.Parse("M 17,58 A 48,44 0 0,1 113,58"),
-            Stroke = SolidAlpha(62, 255, 255, 255),
+            Stroke = SolidAlpha(56, 255, 255, 255),
             StrokeThickness = 1.6,
             StrokeDashArray = new DoubleCollection { 2.5, 2.5 },
         };
         arcCanvas.Children.Add(arc);
+        _elapsedArc = new Path
+        {
+            Stroke = Solid("#FCD34D"),
+            StrokeThickness = 2.0,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+        };
+        arcCanvas.Children.Add(_elapsedArc);
+
+        var sunGlowBrush = Freeze(new RadialGradientBrush
+        {
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0x99, 0xFC, 0xD3, 0x4D), 0.0),
+                new GradientStop(Color.FromArgb(0x00, 0xFC, 0xD3, 0x4D), 1.0),
+            },
+        });
+        _sunGlow = new Ellipse { Width = 28, Height = 28, Fill = sunGlowBrush, IsHitTestVisible = false };
+        arcCanvas.Children.Add(_sunGlow);
+
         _sunDot = new Ellipse
         {
-            Width = 12,
-            Height = 12,
+            Width = 11,
+            Height = 11,
             Fill = Solid("#FCD34D"),
-            Stroke = SolidAlpha(220, 255, 255, 255),
-            StrokeThickness = 1.5,
+            Stroke = SolidAlpha(235, 255, 255, 255),
+            StrokeThickness = 1.4,
         };
         arcCanvas.Children.Add(_sunDot);
-        Grid.SetRow(arcCanvas, 1);
-        grid.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = arcCanvas });
-        Grid.SetRow(grid.Children[^1], 1);
+
+        _nightMoon = new Viewbox
+        {
+            Width = 22,
+            Height = 22,
+            Stretch = Stretch.Uniform,
+            Child = MakeVectorPath("M12,3 A9,9 0 1,0 21,15.5 A7.5,7.5 0 0,1 12,3 Z", Solid("#E2E8F0")),
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+        Canvas.SetLeft(_nightMoon, 54);
+        Canvas.SetTop(_nightMoon, 20);
+        arcCanvas.Children.Add(_nightMoon);
+
+        var arcViewbox = new Viewbox { Stretch = Stretch.Uniform, Child = arcCanvas };
+        Grid.SetRow(arcViewbox, 1);
+        grid.Children.Add(arcViewbox);
 
         var footer = new Grid();
-        _sunrise = new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FDE68A") };
-        _sunset = new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FED7AA"), HorizontalAlignment = HorizontalAlignment.Right };
-        footer.Children.Add(_sunrise);
-        footer.Children.Add(_sunset);
+        var srRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        srRow.Children.Add(new Viewbox
+        {
+            Width = 10,
+            Height = 10,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 3.5, 0),
+            Child = MakeVectorPath("M2,11 H12 M7,9 V2.5 M4.2,5.3 L7,2.5 L9.8,5.3", null, Solid("#FDE68A"), 1.5),
+        });
+        _sunrise = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FDE68A") });
+        srRow.Children.Add(_sunrise);
+
+        var ssRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        ssRow.Children.Add(new Viewbox
+        {
+            Width = 10,
+            Height = 10,
+            Stretch = Stretch.Uniform,
+            Margin = new Thickness(0, 0, 3.5, 0),
+            Child = MakeVectorPath("M2,11 H12 M7,2.5 V9 M4.2,6.2 L7,9 L9.8,6.2", null, Solid("#FED7AA"), 1.5),
+        });
+        _sunset = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FED7AA") });
+        ssRow.Children.Add(_sunset);
+
+        footer.Children.Add(srRow);
+        footer.Children.Add(ssRow);
         Grid.SetRow(footer, 2);
         grid.Children.Add(footer);
 
-        var bg = MakeAngleGradient(160, (0, "#1E1B4B"), (0.48, "#581C87"), (1, "#9A3412"));
+        var bg = MakeAngleGradient(160, (0, "#0D1528"), (0.55, "#1C2947"), (1, "#6E2E1D"));
         var card = CreateCardShell(158, 158, bg, SolidAlpha(42, 255, 255, 255), 26);
         card.Child = grid;
         Root = card;
@@ -597,15 +718,15 @@ internal sealed class SunMoonWidgetView : BaseWidgetView
         DateTime? sr = DateTime.TryParse(w.SunriseIso, out var srd) ? srd : null;
         DateTime? ss = DateTime.TryParse(w.SunsetIso, out var ssd) ? ssd : null;
 
-        _sunrise.Text = $"↑ {(sr?.ToString("HH:mm") ?? "06:42")}";
-        _sunset.Text = $"↓ {(ss?.ToString("HH:mm") ?? "17:58")}";
+        _sunrise.Text = sr?.ToString("HH:mm") ?? "06:42";
+        _sunset.Text = ss?.ToString("HH:mm") ?? "17:58";
 
         double nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         double synodic = 29.53058867;
         double knownNewMoon = new DateTimeOffset(2000, 1, 6, 18, 14, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
         double phase = ((((nowMs - knownNewMoon) / 86400000.0) % synodic) + synodic) % synodic / synodic;
         int illumPct = (int)Math.Round(((1.0 - Math.Cos(phase * 2.0 * Math.PI)) / 2.0) * 100.0);
-        _moonPct.Text = $"☾ {illumPct}%";
+        _moonPct.Text = $"{illumPct}%";
 
         double progress = w.IsDay ? 0.52 : 0.0;
         if (sr.HasValue && ss.HasValue && ss.Value > sr.Value)
@@ -615,9 +736,26 @@ internal sealed class SunMoonWidgetView : BaseWidgetView
         double angle = Math.PI * (1.0 - progress);
         double dotX = 65 + 48 * Math.Cos(angle);
         double dotY = 58 - 44 * Math.Sin(angle);
+
+        if (w.IsDay && progress > 0.01)
+        {
+            var seg = new ArcSegment(new System.Windows.Point(dotX, dotY), new System.Windows.Size(48, 44), 0, false, SweepDirection.Clockwise, true);
+            var fig = new PathFigure(new System.Windows.Point(17, 58), new[] { seg }, false);
+            _elapsedArc.Data = Freeze(new PathGeometry(new[] { fig }));
+            _elapsedArc.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _elapsedArc.Visibility = Visibility.Collapsed;
+        }
+
         _sunDot.Visibility = w.IsDay ? Visibility.Visible : Visibility.Collapsed;
-        Canvas.SetLeft(_sunDot, dotX - 6);
-        Canvas.SetTop(_sunDot, dotY - 6);
+        _sunGlow.Visibility = w.IsDay ? Visibility.Visible : Visibility.Collapsed;
+        _nightMoon.Visibility = w.IsDay ? Visibility.Collapsed : Visibility.Visible;
+        Canvas.SetLeft(_sunDot, dotX - 5.5);
+        Canvas.SetTop(_sunDot, dotY - 5.5);
+        Canvas.SetLeft(_sunGlow, dotX - 14);
+        Canvas.SetTop(_sunGlow, dotY - 14);
     }
 
     public override void Dispose() => _weather.WeatherChanged -= OnWeatherUpdated;

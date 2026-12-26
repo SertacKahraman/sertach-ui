@@ -49,13 +49,15 @@ internal sealed class FlipClockWidgetView : BaseWidgetView
         Grid.SetRow(_dateText, 0);
         rootGrid.Children.Add(_dateText);
 
-        var flaps = new Grid { Margin = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
+        var flaps = new Grid { Margin = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
         flaps.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        flaps.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+        flaps.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
         flaps.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         (_hourText, var hPlate) = BuildFlapPlate();
         (_minText, var mPlate) = BuildFlapPlate();
+        EnableTabularNums(_hourText);
+        EnableTabularNums(_minText);
         Grid.SetColumn(hPlate, 0);
         Grid.SetColumn(mPlate, 2);
         flaps.Children.Add(hPlate);
@@ -72,14 +74,14 @@ internal sealed class FlipClockWidgetView : BaseWidgetView
             FontWeight = FontWeights.Medium,
             Foreground = SolidAlpha(115, 255, 255, 255),
         };
-        _secText = new TextBlock
+        _secText = EnableTabularNums(new TextBlock
         {
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = Solid("#FF9F0A"),
             HorizontalAlignment = HorizontalAlignment.Right,
-        };
+        });
         footer.Children.Add(_localText);
         footer.Children.Add(_secText);
         Grid.SetRow(footer, 2);
@@ -97,43 +99,52 @@ internal sealed class FlipClockWidgetView : BaseWidgetView
         var bottomShade = new Border
         {
             VerticalAlignment = VerticalAlignment.Bottom,
-            Height = 37,
-            Background = SolidAlpha(46, 0, 0, 0),
+            Height = 38,
+            Background = MakeAngleGradient(180, (0, "#15171D"), (1, "#121419")),
             IsHitTestVisible = false,
         };
         var digit = new TextBlock
         {
             Text = "00",
             FontFamily = DisplayFont,
-            FontSize = 37,
+            FontSize = 35,
             FontWeight = FontWeights.Bold,
             Foreground = Solid("#F8FAFC"),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, -2, 0, 0),
         };
         var hinge = new Border
         {
-            Height = 1.5,
-            Background = Solid("#0D0E12"),
+            Height = 1.2,
+            Background = Solid("#090A0D"),
             VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+        };
+        var hingeSpec = new Border
+        {
+            Height = 0.6,
+            Background = SolidAlpha(14, 255, 255, 255),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 1.8, 0, 0),
             IsHitTestVisible = false,
         };
         var pinL = new Border
         {
-            Width = 3,
+            Width = 2.5,
             Height = 6,
             CornerRadius = new CornerRadius(0, 2, 2, 0),
-            Background = Solid("#2C303A"),
+            Background = Solid("#282C36"),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
         };
         var pinR = new Border
         {
-            Width = 3,
+            Width = 2.5,
             Height = 6,
             CornerRadius = new CornerRadius(2, 0, 0, 2),
-            Background = Solid("#2C303A"),
+            Background = Solid("#282C36"),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
@@ -141,14 +152,15 @@ internal sealed class FlipClockWidgetView : BaseWidgetView
         grid.Children.Add(bottomShade);
         grid.Children.Add(digit);
         grid.Children.Add(hinge);
+        grid.Children.Add(hingeSpec);
         grid.Children.Add(pinL);
         grid.Children.Add(pinR);
 
         var plate = new Border
         {
-            Height = 74,
+            Height = 76,
             CornerRadius = new CornerRadius(12),
-            Background = Solid("#1C1E24"),
+            Background = MakeAngleGradient(180, (0, "#242730"), (1, "#1C1E26")),
             BorderBrush = SolidAlpha(20, 255, 255, 255),
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
@@ -188,9 +200,16 @@ internal sealed class AnalogClockWidgetView : BaseWidgetView
     public AnalogClockWidgetView()
     {
         var cv = new Canvas { Width = 140, Height = 140 };
-        var dial = new Ellipse { Width = 130, Height = 130, Fill = Solid("#F8FAFC") };
-        Canvas.SetLeft(dial, 5);
-        Canvas.SetTop(dial, 5);
+        var dial = new Ellipse
+        {
+            Width = 132,
+            Height = 132,
+            Fill = Solid("#F8FAFC"),
+            Stroke = Solid("#E2E8F0"),
+            StrokeThickness = 0.8,
+        };
+        Canvas.SetLeft(dial, 4);
+        Canvas.SetTop(dial, 4);
         cv.Children.Add(dial);
 
         // 60 tick marks
@@ -200,11 +219,11 @@ internal sealed class AnalogClockWidgetView : BaseWidgetView
             var line = new Line
             {
                 X1 = 70,
-                Y1 = 9,
+                Y1 = 7.5,
                 X2 = 70,
-                Y2 = isHour ? 15.2 : 12.2,
+                Y2 = isHour ? 13.5 : 10.5,
                 Stroke = isHour ? Solid("#0F172A") : Solid("#CBD5E1"),
-                StrokeThickness = isHour ? 1.8 : 0.9,
+                StrokeThickness = isHour ? 1.7 : 0.75,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
                 RenderTransform = new RotateTransform(i * 6, 70, 70),
@@ -217,62 +236,71 @@ internal sealed class AnalogClockWidgetView : BaseWidgetView
         {
             int num = i == 0 ? 12 : i;
             double rad = i * 30.0 * Math.PI / 180.0;
-            double nx = 70 + 45.5 * Math.Sin(rad);
-            double ny = 70 - 45.5 * Math.Cos(rad);
+            double nx = 70 + 43.0 * Math.Sin(rad);
+            double ny = 70 - 43.0 * Math.Cos(rad);
             var tb = new TextBlock
             {
                 Text = num.ToString(),
                 FontFamily = DisplayFont,
-                FontSize = 10.5,
+                FontSize = 10,
                 FontWeight = FontWeights.Bold,
                 Foreground = Solid("#0F172A"),
                 Width = 18,
                 TextAlignment = TextAlignment.Center,
             };
             Canvas.SetLeft(tb, nx - 9);
-            Canvas.SetTop(tb, ny - 7.5);
+            Canvas.SetTop(tb, ny - 7.0);
             cv.Children.Add(tb);
         }
 
         _dateLabel = new TextBlock
         {
             FontFamily = UiFont,
-            FontSize = 7.8,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = Solid("#64748B"),
-            Width = 56,
+            FontSize = 7.6,
+            FontWeight = FontWeights.Bold,
+            Foreground = Solid("#334155"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             TextAlignment = TextAlignment.Center,
         };
-        Canvas.SetLeft(_dateLabel, 42);
-        Canvas.SetTop(_dateLabel, 89);
-        cv.Children.Add(_dateLabel);
+        var dateAperture = new Border
+        {
+            Width = 44,
+            Height = 15,
+            CornerRadius = new CornerRadius(4),
+            Background = Solid("#F1F5F9"),
+            BorderBrush = Solid("#CBD5E1"),
+            BorderThickness = new Thickness(0.7),
+            Child = _dateLabel,
+        };
+        Canvas.SetLeft(dateAperture, 48);
+        Canvas.SetTop(dateAperture, 87);
+        cv.Children.Add(dateAperture);
 
-        _hourRot = new RotateTransform(0, 70, 70);
+        _hourRot = new RotateTransform(0, 2.3, 32);
         var hourHand = new Border
         {
-            Width = 5,
-            Height = 36,
-            CornerRadius = new CornerRadius(2.5),
+            Width = 4.6,
+            Height = 40,
+            CornerRadius = new CornerRadius(2.3),
             Background = Solid("#0F172A"),
             RenderTransform = _hourRot,
         };
-        Canvas.SetLeft(hourHand, 67.5);
-        Canvas.SetTop(hourHand, 34);
-        _hourRot.CenterX = 2.5;
-        _hourRot.CenterY = 36;
+        Canvas.SetLeft(hourHand, 67.7);
+        Canvas.SetTop(hourHand, 38);
         cv.Children.Add(hourHand);
 
-        _minRot = new RotateTransform(0, 1.8, 51);
+        _minRot = new RotateTransform(0, 1.6, 48);
         var minHand = new Border
         {
-            Width = 3.6,
-            Height = 51,
-            CornerRadius = new CornerRadius(1.8),
+            Width = 3.2,
+            Height = 56,
+            CornerRadius = new CornerRadius(1.6),
             Background = Solid("#1E293B"),
             RenderTransform = _minRot,
         };
-        Canvas.SetLeft(minHand, 68.2);
-        Canvas.SetTop(minHand, 19);
+        Canvas.SetLeft(minHand, 68.4);
+        Canvas.SetTop(minHand, 22);
         cv.Children.Add(minHand);
 
         _secRot = new RotateTransform(0, 70, 70);
@@ -343,7 +371,7 @@ internal sealed class WordClockWidgetView : BaseWidgetView
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.Bold,
-            Foreground = SolidAlpha(192, 199, 210, 254),
+            Foreground = SolidAlpha(175, 231, 224, 212),
         };
         Grid.SetRow(_topText, 0);
         grid.Children.Add(_topText);
@@ -351,39 +379,45 @@ internal sealed class WordClockWidgetView : BaseWidgetView
         _midText = new TextBlock
         {
             FontFamily = DisplayFont,
-            FontSize = 27,
+            FontSize = 26,
             FontWeight = FontWeights.ExtraBold,
-            Foreground = Brushes.White,
+            Foreground = Solid("#FAF6EE"),
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 29,
+            LineHeight = 28,
         };
         Grid.SetRow(_midText, 1);
         grid.Children.Add(_midText);
 
         var foot = new Grid();
+        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _botText = new TextBlock
         {
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.Bold,
-            Foreground = Solid("#FCD34D"),
+            Foreground = Solid("#E5A84B"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 6, 0),
         };
-        _timeText = new TextBlock
+        _timeText = EnableTabularNums(new TextBlock
         {
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.Medium,
-            Foreground = SolidAlpha(142, 199, 210, 254),
+            Foreground = SolidAlpha(150, 231, 224, 212),
             HorizontalAlignment = HorizontalAlignment.Right,
-        };
+        });
+        Grid.SetColumn(_botText, 0);
+        Grid.SetColumn(_timeText, 1);
         foot.Children.Add(_botText);
         foot.Children.Add(_timeText);
         Grid.SetRow(foot, 2);
         grid.Children.Add(foot);
 
-        var bg = MakeAngleGradient(150, (0, "#3730A3"), (1, "#1E1B4B"));
-        var card = CreateCardShell(158, 158, bg, SolidAlpha(42, 255, 255, 255), 26);
+        var bg = MakeAngleGradient(150, (0, "#1E1C1A"), (1, "#111010"));
+        var card = CreateCardShell(158, 158, bg, SolidAlpha(28, 255, 245, 230), 26);
         card.Child = grid;
         Root = card;
         TickClock(DateTime.Now);
@@ -425,7 +459,7 @@ internal sealed class WordClockWidgetView : BaseWidgetView
             else if (mins is >= 38 and < 52) { prefix = "QUARTER TO"; target = enHours[nextH]; suffix = ""; }
             _topText.Text = prefix;
             _midText.Text = target;
-            _botText.Text = string.IsNullOrEmpty(suffix) ? now.ToString("HH:mm") : suffix;
+            _botText.Text = suffix;
         }
         _timeText.Text = now.ToString("HH:mm");
     }
@@ -487,8 +521,9 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
             Text = Loc.T("widgets.worldClockTap"),
             FontFamily = UiFont,
             FontSize = 9.5,
-            Foreground = SolidAlpha(102, 255, 255, 255),
+            Foreground = SolidAlpha(155, 255, 255, 255),
             HorizontalAlignment = HorizontalAlignment.Right,
+            Opacity = _isPreview ? 0.45 : 0.0,
         };
         header.Children.Add(_titleText);
         header.Children.Add(_tapHint);
@@ -497,48 +532,61 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
 
         var cols = new Grid();
         cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
         cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
         cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        for (int divIdx = 0; divIdx < 2; divIdx++)
+        {
+            var sep = new Border
+            {
+                Width = 1,
+                Background = SolidAlpha(20, 255, 255, 255),
+                Margin = new Thickness(0, 6, 0, 6),
+                IsHitTestVisible = false,
+            };
+            Grid.SetColumn(sep, divIdx * 2 + 1);
+            cols.Children.Add(sep);
+        }
 
         for (int i = 0; i < 3; i++)
         {
             int slotIdx = i;
-            var inner = new Grid { Margin = new Thickness(9, 10, 9, 10) };
+            var inner = new Grid { Margin = new Thickness(10, 10, 10, 10) };
             inner.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             inner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             var top = new Grid();
             var icon = new TextBlock { FontFamily = FluentIconFont, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-            var dayLbl = new TextBlock
+            var dayLbl = EnableTabularNums(new TextBlock
             {
                 FontFamily = UiFont,
-                FontSize = 9,
-                FontWeight = FontWeights.Medium,
-                Foreground = SolidAlpha(115, 255, 255, 255),
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = SolidAlpha(135, 255, 255, 255),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center,
-            };
+            });
             top.Children.Add(icon);
             top.Children.Add(dayLbl);
             Grid.SetRow(top, 0);
             inner.Children.Add(top);
 
             var bot = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
-            var timeTb = new TextBlock
+            var timeTb = EnableTabularNums(new TextBlock
             {
                 FontFamily = DisplayFont,
-                FontSize = 18.5,
+                FontSize = 20.5,
                 FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White,
-            };
+            });
             var cityTb = new TextBlock
             {
                 FontFamily = UiFont,
-                FontSize = 10.8,
+                FontSize = 11,
                 FontWeight = FontWeights.Medium,
-                Foreground = SolidAlpha(192, 255, 255, 255),
+                Foreground = SolidAlpha(196, 255, 255, 255),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 2, 0, 0),
             };
@@ -549,14 +597,17 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
 
             var slotCard = new Border
             {
-                CornerRadius = new CornerRadius(16),
-                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Background = Brushes.Transparent,
+                Margin = new Thickness(i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0),
                 Child = inner,
                 Cursor = _isPreview ? Cursors.Arrow : Cursors.Hand,
                 Tag = NoDragTag,
             };
             if (!_isPreview)
             {
+                slotCard.MouseEnter += (_, _) => slotCard.Background = SolidAlpha(16, 255, 255, 255);
+                slotCard.MouseLeave += (_, _) => slotCard.Background = Brushes.Transparent;
                 slotCard.MouseLeftButtonUp += (_, e) =>
                 {
                     e.Handled = true;
@@ -573,6 +624,11 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
 
         var card = CreateCardShell(330, 158, MatteObsidianBrush, MatteObsidianBorder, 26);
         card.Child = grid;
+        if (!_isPreview)
+        {
+            card.MouseEnter += (_, _) => _tapHint.Opacity = 0.75;
+            card.MouseLeave += (_, _) => _tapHint.Opacity = 0.0;
+        }
         Root = card;
         RenderSlots(DateTime.UtcNow);
     }
@@ -606,10 +662,12 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
             if (string.IsNullOrEmpty(preset.Name)) preset = Presets[i];
 
             DateTime local;
+            TimeSpan localOffset;
             try
             {
                 var tz = TimeZoneInfo.FindSystemTimeZoneById(preset.Win);
                 local = TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz);
+                localOffset = tz.GetUtcOffset(utcNow);
             }
             catch
             {
@@ -617,20 +675,23 @@ internal sealed class WorldClockWidgetView : BaseWidgetView
                 {
                     var tz = TimeZoneInfo.FindSystemTimeZoneById(preset.Iana);
                     local = TimeZoneInfo.ConvertTimeFromUtc(utcNow, tz);
+                    localOffset = tz.GetUtcOffset(utcNow);
                 }
                 catch
                 {
                     local = utcNow;
+                    localOffset = TimeSpan.Zero;
                 }
             }
 
+            double diffHours = Math.Round((localOffset - DateTimeOffset.Now.Offset).TotalHours * 2) / 2.0;
+            string offStr = Math.Abs(diffHours) < 0.01 ? "±0h" : (diffHours > 0 ? $"+{diffHours:0.#}h" : $"{diffHours:0.#}h");
+
             bool isDay = local.Hour is >= 6 and < 19;
             var s = _slots[i];
-            s.Card.Background = isDay ? Solid("#1D2432") : Solid("#191A22");
-            s.Card.BorderBrush = isDay ? SolidAlpha(52, 251, 191, 36) : SolidAlpha(46, 129, 140, 248);
             s.Icon.Text = isDay ? "\uE706" : "\uE708";
-            s.Icon.Foreground = isDay ? Solid("#FCD34D") : Solid("#A5B4FC");
-            s.DayLabel.Text = isDay ? "DAY" : "NIGHT";
+            s.Icon.Foreground = isDay ? Solid("#FCD34D") : Solid("#94A3B8");
+            s.DayLabel.Text = offStr;
             s.Time.Text = local.ToString("HH:mm");
             s.City.Text = preset.Name;
         }
@@ -673,14 +734,14 @@ internal sealed class YearProgressWidgetView : BaseWidgetView
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, 2),
         };
-        _pctText = new TextBlock
+        _pctText = EnableTabularNums(new TextBlock
         {
             FontFamily = DisplayFont,
             FontSize = 22,
             FontWeight = FontWeights.Bold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Right,
-        };
+        });
         header.Children.Add(_yearText);
         header.Children.Add(_pctText);
         Grid.SetRow(header, 0);
@@ -698,9 +759,9 @@ internal sealed class YearProgressWidgetView : BaseWidgetView
         {
             var dot = new Ellipse
             {
-                Width = 5.5,
-                Height = 5.5,
-                Margin = new Thickness(1.6),
+                Width = 5.6,
+                Height = 5.6,
+                Margin = new Thickness(1.5),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -711,13 +772,15 @@ internal sealed class YearProgressWidgetView : BaseWidgetView
         grid.Children.Add(matrix);
 
         var footer = new Grid();
-        _dayRatioText = new TextBlock
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _dayRatioText = EnableTabularNums(new TextBlock
         {
             FontFamily = UiFont,
             FontSize = 10.5,
             FontWeight = FontWeights.Medium,
             Foreground = SolidAlpha(205, 204, 251, 241),
-        };
+        });
         _daysLeftText = new TextBlock
         {
             FontFamily = UiFont,
@@ -725,13 +788,17 @@ internal sealed class YearProgressWidgetView : BaseWidgetView
             FontWeight = FontWeights.Medium,
             Foreground = SolidAlpha(205, 204, 251, 241),
             HorizontalAlignment = HorizontalAlignment.Right,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(6, 0, 0, 0),
         };
+        Grid.SetColumn(_dayRatioText, 0);
+        Grid.SetColumn(_daysLeftText, 1);
         footer.Children.Add(_dayRatioText);
         footer.Children.Add(_daysLeftText);
         Grid.SetRow(footer, 2);
         grid.Children.Add(footer);
 
-        var bg = MakeAngleGradient(145, (0, "#0D9488"), (1, "#064E3B"));
+        var bg = MakeAngleGradient(150, (0, "#0E7C74"), (1, "#064035"));
         var card = CreateCardShell(158, 158, bg, SolidAlpha(42, 255, 255, 255), 26);
         card.Child = grid;
         Root = card;
@@ -752,9 +819,27 @@ internal sealed class YearProgressWidgetView : BaseWidgetView
         _dayRatioText.Text = $"{dayOfYear}/{totalDays}";
         _daysLeftText.Text = Loc.T("widgets.daysLeft", daysLeft);
 
+        int curIdx = Math.Clamp(lit - 1, 0, 51);
         for (int i = 0; i < 52; i++)
         {
-            _dots[i].Fill = i < lit ? Brushes.White : SolidAlpha(72, 0, 0, 0);
+            if (i == curIdx)
+            {
+                _dots[i].Width = 6.2;
+                _dots[i].Height = 6.2;
+                _dots[i].Fill = Solid("#FDE68A");
+            }
+            else if (i < lit)
+            {
+                _dots[i].Width = 5.6;
+                _dots[i].Height = 5.6;
+                _dots[i].Fill = Brushes.White;
+            }
+            else
+            {
+                _dots[i].Width = 5.0;
+                _dots[i].Height = 5.0;
+                _dots[i].Fill = SolidAlpha(92, 2, 40, 32);
+            }
         }
     }
 
@@ -768,11 +853,11 @@ internal sealed class CountdownWidgetView : BaseWidgetView
 
     private readonly WidgetDataStore _store;
     private readonly bool _isPreview;
-    private readonly TextBlock _headerText;
     private readonly TextBlock _daysNum;
-    private readonly TextBlock _daysLabel;
+    private readonly TextBlock _daysUnit;
+    private readonly TextBlock _targetDateText;
     private readonly TextBlock _titleText;
-    private readonly StackPanel _viewPanel;
+    private readonly Grid _viewPanel;
     private readonly StackPanel _editPanel;
     private readonly TextBox _titleBox;
     private readonly TextBox _dateBox;
@@ -783,56 +868,13 @@ internal sealed class CountdownWidgetView : BaseWidgetView
         _store = store;
         _isPreview = isPreview;
 
-        var grid = new Grid { Margin = new Thickness(14) };
+        var grid = new Grid { Margin = new Thickness(15, 14, 14, 14) };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var header = new Grid();
-        _headerText = new TextBlock
-        {
-            Text = Loc.T("widgetLib.countdown.title").ToUpperInvariant(),
-            FontFamily = UiFont,
-            FontSize = 10,
-            FontWeight = FontWeights.Bold,
-            Foreground = SolidAlpha(218, 255, 237, 213),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        header.Children.Add(_headerText);
-
-        if (!_isPreview)
-        {
-            var editBtn = CreatePlainButton(
-                MakeFluentGlyph("\uE70F", 10, SolidAlpha(220, 255, 255, 255)),
-                ToggleEdit,
-                bg: SolidAlpha(56, 0, 0, 0),
-                hoverBg: SolidAlpha(102, 0, 0, 0),
-                radius: new CornerRadius(10),
-                width: 20,
-                height: 20,
-                toolTip: Loc.T("desktop.edit"));
-            editBtn.HorizontalAlignment = HorizontalAlignment.Right;
-            header.Children.Add(editBtn);
-        }
-        Grid.SetRow(header, 0);
-        grid.Children.Add(header);
-
-        _viewPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
-        _daysNum = new TextBlock
-        {
-            FontFamily = DisplayFont,
-            FontSize = 42,
-            FontWeight = FontWeights.ExtraBold,
-            Foreground = Brushes.White,
-            Margin = new Thickness(0, 0, 0, -4),
-        };
-        _daysLabel = new TextBlock
-        {
-            FontFamily = UiFont,
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = SolidAlpha(230, 255, 237, 213),
-            Margin = new Thickness(0, 0, 0, 10),
-        };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _titleText = new TextBlock
         {
             FontFamily = UiFont,
@@ -840,26 +882,87 @@ internal sealed class CountdownWidgetView : BaseWidgetView
             FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
         };
-        _viewPanel.Children.Add(_daysNum);
-        _viewPanel.Children.Add(_daysLabel);
-        _viewPanel.Children.Add(_titleText);
+        Grid.SetColumn(_titleText, 0);
+        header.Children.Add(_titleText);
+
+        Button? editBtn = null;
+        if (!_isPreview)
+        {
+            editBtn = CreatePlainButton(
+                MakeFluentGlyph("\uE70F", 10, SolidAlpha(235, 255, 255, 255)),
+                ToggleEdit,
+                bg: SolidAlpha(48, 0, 0, 0),
+                hoverBg: SolidAlpha(96, 0, 0, 0),
+                radius: new CornerRadius(10),
+                width: 20,
+                height: 20,
+                toolTip: Loc.T("desktop.edit"));
+            editBtn.Opacity = 0.65;
+            Grid.SetColumn(editBtn, 1);
+            header.Children.Add(editBtn);
+        }
+        Grid.SetRow(header, 0);
+        grid.Children.Add(header);
+
+        _viewPanel = new Grid();
+        _viewPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _viewPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var numRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _daysNum = EnableTabularNums(new TextBlock
+        {
+            FontFamily = DisplayFont,
+            FontSize = 46,
+            FontWeight = FontWeights.ExtraBold,
+            Foreground = Brushes.White,
+            Margin = new Thickness(-2, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Bottom,
+        });
+        _daysUnit = new TextBlock
+        {
+            FontFamily = UiFont,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = SolidAlpha(225, 255, 237, 213),
+            Margin = new Thickness(5, 0, 0, 8),
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+        numRow.Children.Add(_daysNum);
+        numRow.Children.Add(_daysUnit);
+        Grid.SetRow(numRow, 0);
+        _viewPanel.Children.Add(numRow);
+
+        _targetDateText = new TextBlock
+        {
+            FontFamily = UiFont,
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = SolidAlpha(210, 255, 237, 213),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetRow(_targetDateText, 1);
+        _viewPanel.Children.Add(_targetDateText);
         Grid.SetRow(_viewPanel, 1);
         grid.Children.Add(_viewPanel);
 
         _editPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-        _titleBox = CreateMiniEditBox();
-        _dateBox = CreateMiniEditBox();
-        _dateBox.Margin = new Thickness(0, 5, 0, 6);
+        var (titleWrap, titleBox) = CreateMiniEditBox();
+        var (dateWrap, dateBox) = CreateMiniEditBox();
+        _titleBox = titleBox;
+        _dateBox = dateBox;
+        dateWrap.Margin = new Thickness(0, 6, 0, 8);
         var okBtn = CreatePlainButton(
-            new TextBlock { Text = "OK", FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = Solid("#BE123C") },
+            MakeFluentGlyph("\uE73E", 11, Solid("#BE123C")),
             CommitEdit,
             bg: Brushes.White,
             hoverBg: Solid("#FFE4E6"),
-            radius: new CornerRadius(7),
-            height: 23);
-        _editPanel.Children.Add(_titleBox);
-        _editPanel.Children.Add(_dateBox);
+            radius: new CornerRadius(8),
+            height: 24);
+        _editPanel.Children.Add(titleWrap);
+        _editPanel.Children.Add(dateWrap);
         _editPanel.Children.Add(okBtn);
         Grid.SetRow(_editPanel, 1);
         grid.Children.Add(_editPanel);
@@ -867,22 +970,40 @@ internal sealed class CountdownWidgetView : BaseWidgetView
         var bg = MakeAngleGradient(145, (0, "#EA580C"), (1, "#BE123C"));
         var card = CreateCardShell(158, 158, bg, SolidAlpha(46, 255, 255, 255), 26);
         card.Child = grid;
+        if (editBtn != null)
+        {
+            card.MouseEnter += (_, _) => editBtn.Opacity = 1.0;
+            card.MouseLeave += (_, _) => editBtn.Opacity = _editing ? 1.0 : 0.65;
+        }
         Root = card;
         Refresh();
     }
 
-    private static TextBox CreateMiniEditBox() => new()
+    private static (Border Wrap, TextBox Box) CreateMiniEditBox()
     {
-        Height = 25,
-        Background = SolidAlpha(66, 0, 0, 0),
-        Foreground = Brushes.White,
-        CaretBrush = Brushes.White,
-        BorderThickness = new Thickness(0),
-        Padding = new Thickness(6, 3, 6, 3),
-        FontFamily = UiFont,
-        FontSize = 11,
-        Tag = NoDragTag,
-    };
+        var tb = new TextBox
+        {
+            Height = 24,
+            Background = Brushes.Transparent,
+            Foreground = Brushes.White,
+            CaretBrush = Brushes.White,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(7, 2, 7, 2),
+            FontFamily = UiFont,
+            FontSize = 11,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Tag = NoDragTag,
+        };
+        var bd = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = SolidAlpha(66, 0, 0, 0),
+            BorderBrush = SolidAlpha(42, 255, 255, 255),
+            BorderThickness = new Thickness(1),
+            Child = tb,
+        };
+        return (bd, tb);
+    }
 
     private void ToggleEdit()
     {
@@ -924,13 +1045,15 @@ internal sealed class CountdownWidgetView : BaseWidgetView
             ? Loc.T("widgets.countdownDefault")
             : _store.Data.CountdownTitle;
         int daysLeft = 0;
+        string dateStr = _store.Data.CountdownTargetIso;
         if (DateTime.TryParseExact(_store.Data.CountdownTargetIso, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var target))
         {
             daysLeft = Math.Max(0, (int)Math.Ceiling((target.Date - DateTime.Today).TotalDays));
+            dateStr = target.ToString("d MMM yyyy", GetCurrentCulture());
         }
-        _headerText.Text = Loc.T("widgetLib.countdown.title").ToUpperInvariant();
         _daysNum.Text = daysLeft.ToString();
-        _daysLabel.Text = Loc.T("widgets.daysLeft", daysLeft);
+        _daysUnit.Text = Loc.T("widgets.daysUnit");
+        _targetDateText.Text = dateStr;
         _titleText.Text = title;
     }
 

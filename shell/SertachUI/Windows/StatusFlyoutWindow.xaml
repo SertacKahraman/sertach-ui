@@ -125,7 +125,7 @@
         </Style>
     </Window.Resources>
 
-    <Grid Background="{x:Null}">
+    <Grid x:Name="OuterStageGrid" Background="{x:Null}">
         <!-- Unified animated card stage: shadow + glass card + border + content move and fade as ONE GPU layer -->
         <Grid x:Name="FlyoutFrame"
               Margin="24,20,24,28"
@@ -137,20 +137,13 @@
                 </TransformGroup>
             </Grid.RenderTransform>
 
-            <!-- Separated shadow sibling (zero blur bleed onto inner controls) -->
-            <Border x:Name="FlyoutShadow"
-                    IsHitTestVisible="False"
-                    CornerRadius="12"
-                    Background="#EB1F2024">
-                <Border.Effect>
-                    <DropShadowEffect x:Name="FlyoutShadowEffect"
-                                      BlurRadius="26"
-                                      ShadowDepth="8"
-                                      Direction="270"
-                                      Opacity="0.50"
-                                      Color="#000000" />
-                </Border.Effect>
-            </Border>
+            <!-- Zero-shader 4-layer ambient shadow (0.00ms per-frame GPU cost during 144Hz scaling springs) -->
+            <Grid x:Name="FlyoutShadowLayer" IsHitTestVisible="False">
+                <Border CornerRadius="16" Margin="-5,-3,-5,-7" Background="Transparent" BorderThickness="1" BorderBrush="#0D000000" />
+                <Border CornerRadius="15" Margin="-4,-2,-4,-5" Background="Transparent" BorderThickness="1" BorderBrush="#1A000000" />
+                <Border CornerRadius="14" Margin="-2.5,-1.5,-2.5,-3.5" Background="Transparent" BorderThickness="1" BorderBrush="#2A000000" />
+                <Border CornerRadius="13" Margin="-1,-0.5,-1,-1.5" Background="Transparent" BorderThickness="1" BorderBrush="#40000000" />
+            </Grid>
 
             <!-- Frosted glass card shell (12px corners, subtle 1px hairline border) -->
             <Border x:Name="RootSurface"
@@ -159,6 +152,7 @@
                     BorderThickness="1"
                     BorderBrush="#26FFFFFF"
                     Background="#EB1F2024"
+                    RenderOptions.ClearTypeHint="Enabled"
                     SizeChanged="RootSurface_SizeChanged">
                 <Grid x:Name="CardInnerClip">
                     <!-- Subtle top glass sheen -->
@@ -206,21 +200,26 @@
                                 BorderThickness="0,1,0,0"
                                 BorderBrush="#18FFFFFF"
                                 Background="#F018191D">
+                            <Border.RenderTransform>
+                                <TranslateTransform x:Name="FooterSlideTransform" X="0" Y="0" />
+                            </Border.RenderTransform>
                             <Grid x:Name="FooterHost" />
                         </Border>
                     </Grid>
 
-                    <!-- Transient outgoing snapshot used ONLY during in-flyout SwitchMode push/pop (cleared immediately on settle) -->
-                    <Image x:Name="OutgoingSnapshot"
-                           IsHitTestVisible="False"
-                           Visibility="Collapsed"
-                           Stretch="None"
-                           HorizontalAlignment="Left"
-                           VerticalAlignment="Top">
-                        <Image.RenderTransform>
-                            <TranslateTransform x:Name="OutgoingSlideTransform" X="0" Y="0" />
-                        </Image.RenderTransform>
-                    </Image>
+                    <!-- Transient outgoing snapshot inside a 0x0 Canvas so it NEVER inflates RootSurface.Measure during morph transitions -->
+                    <Canvas IsHitTestVisible="False">
+                        <Image x:Name="OutgoingSnapshot"
+                               Canvas.Left="0"
+                               Canvas.Top="0"
+                               IsHitTestVisible="False"
+                               Visibility="Collapsed"
+                               Stretch="None">
+                            <Image.RenderTransform>
+                                <TranslateTransform x:Name="OutgoingSlideTransform" X="0" Y="0" />
+                            </Image.RenderTransform>
+                        </Image>
+                    </Canvas>
                 </Grid>
             </Border>
         </Grid>

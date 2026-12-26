@@ -44,6 +44,20 @@ public partial class DesktopSurfaceWindow
     private Border? _snapGhost;
     private readonly List<Border> _snapGuideLines = new();
 
+    private void OnCustomWidgetReloaded(string? widgetId)
+    {
+        if (_disposed) return;
+        if (widgetId != null) WidgetGalleryWindow.InvalidateThumbnail(widgetId);
+        else WidgetGalleryWindow.InvalidateCustomThumbnails();
+        if (widgetId != null && _widgetEntries.TryGetValue(widgetId, out var existing))
+        {
+            WidgetLayerCanvas.Children.Remove(existing.Wrapper);
+            existing.View.Dispose();
+            _widgetEntries.Remove(widgetId);
+        }
+        RebuildWidgets();
+    }
+
     private void RebuildWidgets()
     {
         if (_disposed) return;

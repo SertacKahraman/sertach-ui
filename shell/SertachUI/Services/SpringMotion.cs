@@ -28,6 +28,28 @@ public readonly record struct SpringPreset(double Stiffness, double Damping, dou
 
     /// <summary>Subtle lift for pills and badges.</summary>
     public static readonly SpringPreset Bouncy = new(320, 32.0, 0.15);
+
+    /// <summary>Constructs a mass-1 spring from angular frequency (omega) and damping ratio (zeta).</summary>
+    public static SpringPreset FromOmegaZeta(double omega, double zeta, double precision = 0.20) =>
+        new(omega * omega, 2.0 * zeta * omega, precision);
+
+    /// <summary>fursonek/smooth panel open: organic ~2.5% overshoot with plush silky landing.</summary>
+    public static readonly SpringPreset SmoothPanelOpen = FromOmegaZeta(14.8, 0.76, 0.10);
+
+    /// <summary>fursonek/smooth retreat/close: strictly critically damped (zero bounce).</summary>
+    public static readonly SpringPreset SmoothPanelRetreat = FromOmegaZeta(20.0, 1.00, 0.18);
+
+    /// <summary>fursonek/smooth crisp popover and sub-view entrance.</summary>
+    public static readonly SpringPreset SmoothPopoverIn = FromOmegaZeta(21.0, 0.84, 0.12);
+
+    /// <summary>fursonek/smooth follow glide for page morphs and selection rings.</summary>
+    public static readonly SpringPreset SmoothFollow = FromOmegaZeta(22.0, 0.82, 0.15);
+
+    /// <summary>fursonek/smooth fast clean opacity fade-in (~140 ms).</summary>
+    public static readonly SpringPreset SmoothFadeIn = FromOmegaZeta(26.0, 1.00, 0.008);
+
+    /// <summary>fursonek/smooth crisp opacity fade-out (~90 ms).</summary>
+    public static readonly SpringPreset SmoothFadeOut = FromOmegaZeta(34.0, 1.00, 0.012);
 }
 
 /// <summary>
@@ -44,6 +66,7 @@ public static class SpringMotion
         public double Value { get; set; }
         public double Velocity { get; set; }
         public double Target { get; set; }
+        public double RemainingDelay { get; set; }
         public SpringPreset Preset { get; set; }
         public required Action<double> OnUpdate { get; set; }
         public Action? OnCompleted { get; set; }
@@ -67,7 +90,8 @@ public static class SpringMotion
         SpringPreset preset,
         Action<double> onUpdate,
         Action? onCompleted = null,
-        double initialVelocity = 0.0)
+        double initialVelocity = 0.0,
+        double delaySeconds = 0.0)
     {
         for (int i = 0; i < Tracks.Count; i++)
         {
@@ -76,13 +100,16 @@ public static class SpringMotion
             {
                 existing.Target = targetValue;
                 existing.Preset = preset;
+                existing.RemainingDelay = Math.Max(0.0, delaySeconds);
                 existing.OnUpdate = onUpdate;
                 existing.OnCompleted = onCompleted;
                 return;
             }
         }
 
-        if (Math.Abs(targetValue - currentValue) <= preset.Precision && Math.Abs(initialVelocity) <= preset.Precision * 12.0)
+        if (delaySeconds <= 0.0
+            && Math.Abs(targetValue - currentValue) <= preset.Precision
+            && Math.Abs(initialVelocity) <= preset.Precision * 12.0)
         {
             onUpdate(targetValue);
             onCompleted?.Invoke();
@@ -96,6 +123,7 @@ public static class SpringMotion
             Value = currentValue,
             Velocity = initialVelocity,
             Target = targetValue,
+            RemainingDelay = Math.Max(0.0, delaySeconds),
             Preset = preset,
             OnUpdate = onUpdate,
             OnCompleted = onCompleted,
@@ -115,13 +143,16 @@ public static class SpringMotion
         SpringPreset preset,
         Action<double> onUpdate,
         Action? onCompleted = null,
-        double initialVelocity = 0.0)
+        double initialVelocity = 0.0,
+        double delaySeconds = 0.0)
     {
         Cancel(owner, key);
 
         onUpdate(fromValue);
 
-        if (Math.Abs(targetValue - fromValue) <= preset.Precision && Math.Abs(initialVelocity) <= preset.Precision * 10.0)
+        if (delaySeconds <= 0.0
+            && Math.Abs(targetValue - fromValue) <= preset.Precision
+            && Math.Abs(initialVelocity) <= preset.Precision * 10.0)
         {
             onUpdate(targetValue);
             onCompleted?.Invoke();
@@ -135,6 +166,7 @@ public static class SpringMotion
             Value = fromValue,
             Velocity = initialVelocity,
             Target = targetValue,
+            RemainingDelay = Math.Max(0.0, delaySeconds),
             Preset = preset,
             OnUpdate = onUpdate,
             OnCompleted = onCompleted,
@@ -357,6 +389,13 @@ public static class SpringMotion
         {
             var track = snapshot[i];
             if (!Tracks.Contains(track)) continue;
+
+            if (track.RemainingDelay > 0.0)
+            {
+                track.RemainingDelay -= dt;
+                if (track.RemainingDelay > 0.0) continue;
+                track.RemainingDelay = 0.0;
+            }
 
             // Two semi-implicit Euler sub-steps keep springs unconditionally stable across 60–240 Hz.
             double value = track.Value;

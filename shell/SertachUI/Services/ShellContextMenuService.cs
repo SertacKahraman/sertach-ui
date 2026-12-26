@@ -25,6 +25,7 @@ internal sealed class ShellContextMenuService : IDisposable
     private const uint MIIM_STATE = 0x00000001;
     private const uint MIIM_ID = 0x00000002;
     private const uint MIIM_SUBMENU = 0x00000004;
+    private const uint MIIM_CHECKMARKS = 0x00000008;
     private const uint MIIM_STRING = 0x00000040;
     private const uint MIIM_BITMAP = 0x00000080;
     private const uint MIIM_FTYPE = 0x00000100;
@@ -204,6 +205,7 @@ internal sealed class ShellContextMenuService : IDisposable
             parentFolder = null;
             ctxMenu = null;
 
+            TryInitRootPopup(session);
             var items = ExtractMenuItems(session.HMenu, session);
             if (!isRecycleBin && canPinToDock)
             {
@@ -300,6 +302,7 @@ internal sealed class ShellContextMenuService : IDisposable
             rootDesktop = null;
             ctxMenu = null;
 
+            TryInitRootPopup(session);
             var items = BuildDesktopDefViewPrefix(showDesktopIcons, showDesktopWidgets, invertedLayout);
             var shellItems = ExtractMenuItems(session.HMenu, session);
             if (shellItems.Count > 0)
@@ -591,6 +594,28 @@ internal sealed class ShellContextMenuService : IDisposable
         return key != null ? Loc.T(key) : nativeLabel;
     }
 
+    private static void TryInitRootPopup(ActiveMenuSession session)
+    {
+        try
+        {
+            if (session.ContextMenu3 != null)
+            {
+                session.ContextMenu3.HandleMenuMsg2(WM_INITMENUPOPUP, session.HMenu, IntPtr.Zero, out _);
+            }
+            else if (session.ContextMenu2 != null)
+            {
+                session.ContextMenu2.HandleMenuMsg(WM_INITMENUPOPUP, session.HMenu, IntPtr.Zero);
+            }
+        }
+        catch
+        {
+            // Ignore shell extensions that do not handle root WM_INITMENUPOPUP
+        }
+    }
+
+    private static bool IsRealBitmapHandle(IntPtr h) =>
+        h != IntPtr.Zero && h != new IntPtr(-1) && unchecked((ulong)h.ToInt64()) > 12;
+
     private static List<ShellMenuItemDto> ExtractMenuItems(IntPtr hMenu, ActiveMenuSession session)
     {
         var result = new List<ShellMenuItemDto>();
@@ -602,7 +627,7 @@ internal sealed class ShellContextMenuService : IDisposable
             var mii = new MENUITEMINFOW
             {
                 cbSize = (uint)Marshal.SizeOf<MENUITEMINFOW>(),
-                fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP,
+                fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_CHECKMARKS | MIIM_STRING | MIIM_BITMAP,
             };
 
             if (!GetMenuItemInfoW(hMenu, (uint)i, true, ref mii)) continue;
@@ -669,9 +694,13 @@ internal sealed class ShellContextMenuService : IDisposable
             }
 
             string? iconDataUrl = null;
-            if (mii.hbmpItem.ToInt64() > 12)
+            if (IsRealBitmapHandle(mii.hbmpItem))
             {
                 iconDataUrl = ExtractBitmapAsPngDataUrl(mii.hbmpItem);
+            }
+            if (iconDataUrl == null && IsRealBitmapHandle(mii.hbmpUnchecked))
+            {
+                iconDataUrl = ExtractBitmapAsPngDataUrl(mii.hbmpUnchecked);
             }
 
             var dto = new ShellMenuItemDto
@@ -751,7 +780,7 @@ internal sealed class ShellContextMenuService : IDisposable
             if (GetObject(hBitmap, bmpSize, out BITMAP bmp) == 0) return null;
             int w = bmp.bmWidth;
             int h = Math.Abs(bmp.bmHeight);
-            if (w <= 0 || h <= 0 || w > 64 || h > 64) return null;
+            if (w <= 0 || h <= 0 || w > 128 || h > 128) return null;
 
             byte[] pixels = new byte[w * h * 4];
             var bi = new BITMAPINFOHEADER

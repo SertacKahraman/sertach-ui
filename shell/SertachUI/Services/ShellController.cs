@@ -17,6 +17,17 @@ internal sealed class ShellController : IDisposable
     public const uint DarkAcrylicAbgr = 0x7420120B;
     public const uint LightAcrylicAbgr = 0x9AFBF7F3;
 
+    private static readonly HashSet<string> ScreenshotProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ScreenClippingHost",
+        "ShareX",
+        "Lightshot",
+        "Greenshot",
+        "Flameshot",
+        "ScreenSketch",
+        "SnippingTool",
+    };
+
     private static readonly string[] DefaultStarterWidgets =
     {
         "calendar",
@@ -31,7 +42,9 @@ internal sealed class ShellController : IDisposable
     private readonly DispatcherTimer _luminanceTimer;
     private readonly DispatcherTimer _intelliHideTimer;
     private readonly DispatcherTimer _dockHwndHideDelayTimer;
-    private readonly DispatcherTimer _startupTrimTimer;
+    private readonly DispatcherTimer _idleTrimTimer;
+    private int _trimmingMemory;
+    private bool _initialIndexTrimmed;
     private readonly Action _requestShutdown;
     private readonly Action _requestRestart;
     private readonly List<Action> _surfaceRefreshers = new();
@@ -54,6 +67,8 @@ internal sealed class ShellController : IDisposable
     private Action<bool, bool>? _applyStatusBarEdge;
     private Action<bool, bool>? _applyDockEdge;
     private Action<double?>? _setDockCustomWidth;
+    private Action<double>? _setTopBarHeight;
+    private Action<double>? _setDockHeight;
     private Func<Win32Native.RECT>? _topBoundsProvider;
     private Func<Win32Native.RECT>? _bottomBoundsProvider;
     private Func<double>? _topBarBottomDipProvider;
@@ -71,12 +86,16 @@ internal sealed class ShellController : IDisposable
     public PinnedAppsStore PinnedStore { get; }
     public MonitorService Monitors { get; }
     public WindowTrackerService WindowTracker { get; }
+    public FocusHandoffService FocusHandoff { get; }
     public DesktopItemsService DesktopItems { get; }
+    public IconExtractor Icons { get; }
     public TrayAppsService TrayApps { get; }
     public ShellContextMenuService ShellContextMenu { get; }
     public SystemStatusService SystemStatus { get; }
+    public BluetoothService Bluetooth { get; }
     public MediaSessionService MediaSession { get; }
     public IslandEventMonitor IslandEvents { get; }
+    public ClipboardStashService ClipboardStash { get; }
     public DownloadTrackerService DownloadTracker { get; }
     public IslandTimerService IslandTimer { get; }
     public OtpCodeService OtpCodes { get; }
@@ -84,8 +103,13 @@ internal sealed class ShellController : IDisposable
     public AltTabHookService AltTabHook { get; }
     public LauncherIndexService LauncherIndex { get; }
     public WidgetDataStore WidgetData { get; }
+    public CustomWidgetStore CustomWidgets { get; }
+    public bool IsFullscreen => _isFullscreen;
+    public event Action<string?>? CustomWidgetReloaded;
     public WeatherService Weather { get; }
     public CurrencyService Currency { get; }
+    public WallpaperPaletteService WallpaperPalette { get; }
+    public AppUpdateService Updater { get; }
     public BackdropLuminanceService TopLuminance { get; } = new();
     public BackdropLuminanceService BottomLuminance { get; } = new();
     public WindowWorkAreaGuard WorkAreaGuard { get; }
@@ -96,6 +120,11 @@ internal sealed class ShellController : IDisposable
     private AltTabWindow? _altTabWindow;
     private LauncherWindow? _launcherWindow;
     private StartMenuWindow? _startMenuWindow;
+    private ClipboardWindow? _clipboardWindow;
+    private ScreenshotAnnotatorWindow? _annotatorWindow;
+    private OnboardingWindow? _onboardingWindow;
+    private DateTime _lastScreenshotTriggerUtc = DateTime.MinValue;
+    private DateTime _suppressClipboardImageHudUntilUtc = DateTime.MinValue;
     private Action<bool>? _setLauncherHotkeyHandler;
 
     public TooltipHudWindow TooltipHud => GetTooltipHud();
@@ -235,6 +264,7 @@ internal sealed class ShellController : IDisposable
 
     public event Action? NativeTopBarStateChanged;
     public event Action? NativeDockStateChanged;
+    public event Action? WallpaperThemeRefreshed;
     public event Action? NativeDesktopStateChanged;
     public event Action? NativeDesktopItemsChanged;
     public event Action? NativeDesktopSystemChanged;
@@ -263,6 +293,9 @@ internal sealed class ShellController : IDisposable
             GetReservedWorkAreaBounds,
             () => _isFullscreen);
         PinnedStore = new PinnedAppsStore();
+        AppBarManager.ApplySizePresets(PinnedStore.Settings.TopBarSize, PinnedStore.Settings.DockSize);
+        CustomWidgets = new CustomWidgetStore();
+        CustomWidgets.LoadAll();
         EnsureActiveWidgetsInitialized();
         Monitors = new MonitorService(dispatcher, PinnedStore.Settings.TargetMonitorDevice);
         Monitors.DisplayConfigurationChanged += HandleDisplayConfigurationChanged;
@@ -273,7 +306,10 @@ internal sealed class ShellController : IDisposable
         Currency = new CurrencyService(dispatcher);
 
         var sharedIcons = new IconExtractor();
+        Icons = sharedIcons;
         WindowTracker = new WindowTrackerService(PinnedStore, sharedIcons, dispatcher);
+        FocusHandoff = new FocusHandoffService(WindowTracker, dispatcher);
+        WindowTracker.AppLaunching += (exePath, name) => FocusHandoff.ExpectLaunch(exePath, name);
         DesktopItems = new DesktopItemsService(dispatcher, sharedIcons);
         TrayApps = new TrayAppsService(sharedIcons);
         ShellContextMenu = new ShellContextMenuService(dispatcher);
@@ -327,7 +363,17 @@ internal sealed class ShellController : IDisposable
         };
 
         MediaSession = new MediaSessionService(dispatcher);
+        Bluetooth = new BluetoothService();
+        WallpaperPalette = new WallpaperPaletteService(dispatcher);
+        WallpaperPalette.WallpaperChanged += OnWallpaperChanged;
+        WallpaperPalette.PaletteChanged += RefreshWallpaperPaletteSurfaces;
+        Updater = new AppUpdateService(dispatcher);
         IslandEvents = new IslandEventMonitor(dispatcher, SystemStatus, PinnedStore.Settings);
+        ClipboardStash = new ClipboardStashService();
+        ClipboardStash.SetEnabled(PinnedStore.Settings.ClipboardHistoryEnabled);
+        IslandEvents.ClipboardChanged += () => ClipboardStash.CaptureFromClipboard(allowImageWhenHistoryDisabled: PinnedStore.Settings.IslandLiveScreenshots);
+        IslandEvents.ShouldSuppressClipboardHud = () => ClipboardStash.IsSelfWriteSuppressed || DateTime.UtcNow < _suppressClipboardImageHudUntilUtc;
+        ClipboardStash.ImageCaptured += OnClipboardImageCaptured;
         DownloadTracker = new DownloadTrackerService(dispatcher);
         IslandTimer = new IslandTimerService(dispatcher);
         OtpCodes = new OtpCodeService(dispatcher);
@@ -335,14 +381,25 @@ internal sealed class ShellController : IDisposable
         Notifications.Changed += () => BroadcastUiState();
         AltTabHook = new AltTabHookService(dispatcher);
         LauncherIndex = new LauncherIndexService();
+        LauncherIndex.IndexUpdated += () =>
+        {
+            if (!_initialIndexTrimmed)
+            {
+                _initialIndexTrimmed = true;
+                ScheduleIdleMemoryTrim(2500);
+            }
+        };
         AltTabHook.TabPressed += reverse => GetAltTabWindow().OpenOrStep(reverse);
         AltTabHook.AltReleased += () => _altTabWindow?.HandleAltReleased();
         AltTabHook.StepRequested += delta => _altTabWindow?.StepSelection(delta);
+        AltTabHook.RowStepRequested += rowDelta => _altTabWindow?.StepRow(rowDelta);
         AltTabHook.CloseSelectedRequested += () => _altTabWindow?.CloseSelectedWindow();
         AltTabHook.CommitRequested += () => _altTabWindow?.CommitAndClose();
         AltTabHook.CancelRequested += () => _altTabWindow?.CancelAndClose();
         AltTabHook.SearchTriggerRequested += vk => _altTabWindow?.EnterSearchModeFromKey(vk);
         AltTabHook.WinKeyPressed += () => ToggleStartMenu(fromBarClick: false);
+        AltTabHook.WinVKeyPressed += () => ToggleClipboardWindow();
+        AltTabHook.ScreenshotHotkeyPressed += NotifyScreenshotTriggered;
 
         NativeFlyouts = new NativeFlyoutPositioner();
         WindowTracker.StartMenuOpened += hwnd => NativeFlyouts.NotifyStartMenuOpened(hwnd);
@@ -369,8 +426,28 @@ internal sealed class ShellController : IDisposable
         DynamicIsland.TimerCancelRequested += () => IslandTimer.Cancel();
         DynamicIsland.TimerDismissAlertRequested += () => IslandTimer.DismissFinishedAlert();
         DynamicIsland.OpenDownloadsFolderRequested += () => LaunchShellUri(DownloadTracker.DownloadsDirectory);
+        DynamicIsland.SetStashIconResolver(path =>
+        {
+            string? dataUrl = Icons.GetShellIconDataUrl(path);
+            return SertachUI.Widgets.WidgetVisualHelper.DecodeDataUrlToBitmap(dataUrl, 96);
+        });
+        DynamicIsland.StashFilesDropped += paths => ClipboardStash.AddStashPaths(paths);
+        DynamicIsland.StashRemoveRequested += id => ClipboardStash.RemoveStashItem(id);
+        DynamicIsland.StashClearRequested += () => ClipboardStash.ClearStash();
+        ClipboardStash.StashChanged += () => _dispatcher.BeginInvoke(() =>
+            DynamicIsland.UpdateStashItems(ClipboardStash.StashItems, autoReveal: ClipboardStash.StashItems.Count > 0));
+        DynamicIsland.ScreenshotAnnotateRequested += entry => OpenScreenshotAnnotator(entry);
+        DynamicIsland.ScreenshotCopyRequested += entry => ClipboardStash.CopyToClipboard(entry);
+        DynamicIsland.ScreenshotStashRequested += entry =>
+        {
+            if (!string.IsNullOrWhiteSpace(entry.ImagePath))
+            {
+                ClipboardStash.AddStashPaths(new[] { entry.ImagePath });
+            }
+        };
         DynamicIsland.OtpCopied += code => OtpCodes.MarkSelfCopiedCode(code);
         IslandEvents.ClipboardTextInterceptor = text => OtpCodes.TryHandleClipboardText(text);
+        IslandEvents.BluetoothBatteryLookup = name => Bluetooth.TryGetBatteryForAudioDeviceAsync(name);
         OtpCodes.ToastCaptured += (app, title, body) =>
         {
             if (_disposed) return;
@@ -381,6 +458,11 @@ internal sealed class ShellController : IDisposable
         {
             if (_disposed || _isFullscreen || !PinnedStore.Settings.IslandLiveOtp || Notifications.DoNotDisturb) return;
             DynamicIsland.ShowOtpCode(evt);
+        };
+        Updater.UpdateAvailable += info =>
+        {
+            if (_disposed || _isFullscreen || Notifications.DoNotDisturb) return;
+            DynamicIsland.ShowUpdateAvailableHud(info, () => OpenSettingsWindow(4));
         };
 
         WindowTracker.AppsChanged += () =>
@@ -450,6 +532,7 @@ internal sealed class ShellController : IDisposable
         {
             if (_disposed) return;
             CheckFullscreenStateNow();
+            if (_isFullscreen) return;
             if (DynamicIsland.IsExpanded) MediaSession.RefreshTimelineOnly();
             BroadcastSystemIfChanged();
         };
@@ -474,14 +557,23 @@ internal sealed class ShellController : IDisposable
             if (_dockHidden && !_disposed) _setBottomDockVisibility?.Invoke(false);
         };
 
-        _startupTrimTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        _idleTrimTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
         {
-            Interval = TimeSpan.FromSeconds(5),
+            Interval = TimeSpan.FromSeconds(6),
         };
-        _startupTrimTimer.Tick += (_, _) =>
+        _idleTrimTimer.Tick += (_, _) =>
         {
-            _startupTrimTimer.Stop();
-            if (!_disposed) TrimHostWorkingSet();
+            _idleTrimTimer.Stop();
+            if (_disposed) return;
+            if (_statusFlyout is { IsVisible: true }
+                || _launcherWindow is { IsOpenOrVisible: true }
+                || _startMenuWindow is { IsOpenOrVisible: true }
+                || _altTabWindow is { IsVisible: true }
+                || _settingsWindow != null)
+            {
+                return;
+            }
+            TrimHostWorkingSet();
         };
 
         _intelliHideTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher)
@@ -507,7 +599,8 @@ internal sealed class ShellController : IDisposable
         Action<double?> setCustomWidth,
         Func<Win32Native.RECT> boundsProvider,
         Func<double> anchorEdgeDipProvider,
-        Func<double> windowLeftDipProvider)
+        Func<double> windowLeftDipProvider,
+        Action<double>? setHeight = null)
     {
         _ = windowLeftDipProvider;
         _surfaceRefreshers.Add(refreshSurface);
@@ -520,6 +613,7 @@ internal sealed class ShellController : IDisposable
             _applyStatusBarEdge = applyInvertedEdge;
             _topBoundsProvider = boundsProvider;
             _topBarBottomDipProvider = anchorEdgeDipProvider;
+            _setTopBarHeight = setHeight;
         }
         else
         {
@@ -529,6 +623,7 @@ internal sealed class ShellController : IDisposable
             _setBottomDockAppBarReserve = setAppBarReserve;
             _bottomBoundsProvider = boundsProvider;
             _bottomBarTopDipProvider = anchorEdgeDipProvider;
+            _setDockHeight = setHeight;
         }
     }
 
@@ -552,51 +647,58 @@ internal sealed class ShellController : IDisposable
         TaskbarGuard.HideTaskbar();
         DesktopGuard.HideNativeDesktopIcons();
         DynamicIsland.SetInverted(PinnedStore.Settings.InvertedLayout);
+        DynamicIsland.ApplyTheme(PinnedStore.Settings.Theme);
         DynamicIsland.ShowAnchored();
         WindowTracker.Start();
         UpdateDockWindowWidth();
         WorkAreaGuard.Start();
         DesktopItems.Start();
         _ = MediaSession.StartAsync();
+        _ = Task.Run(async () =>
+        {
+            if (await Bluetooth.RefreshRadioStateAsync(force: true))
+            {
+                await Bluetooth.GetPairedDevicesAsync(force: true);
+            }
+        });
+        WallpaperPalette.Start();
+        Updater.Start(PinnedStore.Settings.AutoCheckUpdates);
         IslandEvents.Start();
         DownloadTracker.Start(PinnedStore.Settings.IslandLiveDownloads);
         OtpCodes.Start(PinnedStore.Settings.IslandLiveOtp);
         AltTabHook.SetAltTabEnabled(PinnedStore.Settings.AltTabEnabled);
         AltTabHook.SetWinKeyEnabled(PinnedStore.Settings.CustomStartMenuEnabled);
-        if (PinnedStore.Settings.AltTabEnabled)
-        {
-            _dispatcher.BeginInvoke(() =>
-            {
-                if (!_disposed && PinnedStore.Settings.AltTabEnabled) _ = GetAltTabWindow();
-            }, DispatcherPriority.ApplicationIdle);
-        }
+        AltTabHook.SetWinVEnabled(PinnedStore.Settings.ClipboardHistoryEnabled && PinnedStore.Settings.ClipboardWinVEnabled);
+        AltTabHook.SetScreenshotMonitorEnabled(PinnedStore.Settings.IslandLiveScreenshots);
         LauncherIndex.WarmUpAsync(PinnedStore);
-        if (PinnedStore.Settings.LauncherEnabled)
-        {
-            _dispatcher.BeginInvoke(() =>
-            {
-                if (!_disposed && PinnedStore.Settings.LauncherEnabled) _ = GetLauncherWindow();
-            }, DispatcherPriority.ApplicationIdle);
-        }
-        if (PinnedStore.Settings.CustomStartMenuEnabled)
-        {
-            _dispatcher.BeginInvoke(() =>
-            {
-                if (!_disposed && PinnedStore.Settings.CustomStartMenuEnabled) _ = GetStartMenuWindow();
-            }, DispatcherPriority.ApplicationIdle);
-        }
+        string startTheme = PinnedStore.Settings.Theme ?? "adaptive";
+        bool startDark = startTheme.Equals("light", StringComparison.OrdinalIgnoreCase)
+            ? false
+            : (startTheme.Equals("dark", StringComparison.OrdinalIgnoreCase) || !SystemStatusService.ReadSystemUsesLightTheme());
+        StartMenuWindow.PrewarmDataAsync(startDark, PinnedStore.Settings.ShowPhoneCompanion);
         if (PinnedStore.Settings.WidgetPhotoPaths is { Count: > 0 })
         {
             _ = RefreshWidgetPhotosAsync();
         }
         _statusPollTimer.Start();
-        _luminanceTimer.Start();
+        if (UsesAdaptiveLuminance() && !_isFullscreen) _luminanceTimer.Start();
         _intelliHideTimer.Start();
         SampleLuminanceNow();
         TickIntelliHide(forceOverlapRefresh: true);
         BroadcastSystemIfChanged(force: true);
         BroadcastUiState();
-        _startupTrimTimer.Start();
+        ScheduleIdleMemoryTrim(5000);
+        if (!PinnedStore.Settings.HasCompletedOnboarding)
+        {
+            _ = _dispatcher.InvokeAsync(async () =>
+            {
+                await Task.Delay(1200);
+                if (!_disposed && !PinnedStore.Settings.HasCompletedOnboarding)
+                {
+                    OpenOnboardingWindow();
+                }
+            });
+        }
     }
 
     public void CheckFullscreenStateNow()
@@ -612,6 +714,8 @@ internal sealed class ShellController : IDisposable
         foreach (var handler in _fullscreenHandlers) handler(_isFullscreen);
         if (_isFullscreen)
         {
+            _intelliHideTimer.Stop();
+            _luminanceTimer.Stop();
             TooltipHud.HideImmediate();
             DockPreview.HideImmediate();
             FlyoutMenu.Hide();
@@ -623,6 +727,8 @@ internal sealed class ShellController : IDisposable
         }
         else
         {
+            _intelliHideTimer.Start();
+            if (UsesAdaptiveLuminance()) _luminanceTimer.Start();
             DynamicIsland.SetFullscreenHidden(false);
             DynamicIsland.EnsureTopmostWithoutActivating();
             TickIntelliHide(forceOverlapRefresh: true);
@@ -652,6 +758,11 @@ internal sealed class ShellController : IDisposable
         bool cursorInDockBandX = hasCursor && pt.X >= triggerLeft && pt.X <= triggerRight;
 
         bool cursorAtDockEdge = cursorInDockBandX && (dockAtTop ? pt.Y <= screen.Top + 2 : pt.Y >= screen.Bottom - 3);
+        if (_dockHidden && cursorAtDockEdge && SystemStatus.IsForegroundFullscreen())
+        {
+            CheckFullscreenStateNow();
+            return;
+        }
         bool cursorInsideRevealedDock = !_dockHidden && cursorInDockBandX && (dockAtTop
             ? (pt.Y >= screen.Top && pt.Y <= dockRc.Bottom + 8)
             : (pt.Y >= dockRc.Top - 8 && pt.Y <= screen.Bottom));
@@ -851,7 +962,11 @@ internal sealed class ShellController : IDisposable
             else if (a.Running) runningOnly++;
         }
         int totalIcons = 2 + pinned + runningOnly;
-        double dipWidth = totalIcons * 49.0 + (runningOnly > 0 ? 16.0 : 0.0) + 64.0;
+        string dockSize = AppBarManager.NormalizeSizePreset(PinnedStore.Settings.DockSize);
+        double step = dockSize == "small" ? 41.0 : dockSize == "large" ? 58.0 : 49.0;
+        double sepExtra = dockSize == "small" ? 14.0 : dockSize == "large" ? 20.0 : 16.0;
+        double padExtra = dockSize == "small" ? 54.0 : dockSize == "large" ? 74.0 : 64.0;
+        double dipWidth = totalIcons * step + (runningOnly > 0 ? sepExtra : 0.0) + padExtra;
         _setDockCustomWidth(dipWidth);
     }
 
@@ -939,12 +1054,106 @@ internal sealed class ShellController : IDisposable
     public void OpenStatusFlyoutFromBar(StatusFlyoutMode mode, double? screenAnchorDipX, bool fromStatusBar) =>
         OpenStatusFlyout(mode, screenAnchorDipX, fromStatusBar);
 
+    public void NotifyScreenshotTriggered()
+    {
+        _lastScreenshotTriggerUtc = DateTime.UtcNow;
+    }
+
+    public void OpenOnboardingWindow()
+    {
+        if (_disposed) return;
+        if (_onboardingWindow != null)
+        {
+            if (_onboardingWindow.WindowState == WindowState.Minimized)
+                _onboardingWindow.WindowState = WindowState.Normal;
+            _onboardingWindow.Activate();
+            return;
+        }
+        _onboardingWindow = new OnboardingWindow(this);
+        _onboardingWindow.Closed += (_, _) =>
+        {
+            _onboardingWindow = null;
+            ScheduleIdleMemoryTrim(2000);
+        };
+        _onboardingWindow.Show();
+        _onboardingWindow.Activate();
+    }
+
+    public void OpenScreenshotAnnotator(ClipboardEntry entry)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(entry.ImagePath) || !System.IO.File.Exists(entry.ImagePath)) return;
+        try
+        {
+            _annotatorWindow?.Close();
+        }
+        catch { }
+        _annotatorWindow = new ScreenshotAnnotatorWindow(this, entry);
+        if (!_annotatorWindow.IsLoadedOk)
+        {
+            _annotatorWindow = null;
+            return;
+        }
+        _annotatorWindow.Closed += (_, _) =>
+        {
+            _annotatorWindow = null;
+            ScheduleIdleMemoryTrim(2000);
+        };
+        _annotatorWindow.Show();
+        _annotatorWindow.Activate();
+    }
+
+    private void OnClipboardImageCaptured(ClipboardEntry entry)
+    {
+        if (_disposed || _isFullscreen || !PinnedStore.Settings.IslandLiveScreenshots || Notifications.DoNotDisturb) return;
+
+        string? fgProc = TryGetProcessNameForHwnd(Win32Native.GetForegroundWindow());
+        if (string.Equals(fgProc, "SnippingTool", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep Windows Snipping Tool editor undisturbed; screenshot is already stored in ClipboardStash.
+            return;
+        }
+
+        string? ownerProc = TryGetProcessNameForHwnd(Win32Native.GetClipboardOwner());
+        bool triggeredRecently = (DateTime.UtcNow - _lastScreenshotTriggerUtc).TotalSeconds <= 20;
+        bool fromScreenshotApp = (!string.IsNullOrWhiteSpace(fgProc) && ScreenshotProcessNames.Contains(fgProc))
+            || (!string.IsNullOrWhiteSpace(ownerProc) && ScreenshotProcessNames.Contains(ownerProc));
+
+        if (!triggeredRecently && !fromScreenshotApp) return;
+
+        _lastScreenshotTriggerUtc = DateTime.MinValue;
+        _suppressClipboardImageHudUntilUtc = DateTime.UtcNow.AddMilliseconds(900);
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed && !_isFullscreen)
+            {
+                DynamicIsland.ShowScreenshotPreview(entry);
+            }
+        });
+    }
+
+    private static string? TryGetProcessNameForHwnd(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return null;
+        try
+        {
+            Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == 0) return null;
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public void TriggerScreenshotFromBar()
     {
         _tooltipHud?.HideImmediate();
         _dockPreview?.HideImmediate();
         _flyoutMenu?.Hide();
         _statusFlyout?.CloseFlyout();
+        NotifyScreenshotTriggered();
         _dispatcher.InvokeAsync(async () =>
         {
             await Task.Delay(65);
@@ -1075,7 +1284,7 @@ internal sealed class ShellController : IDisposable
         _settingsWindow.Closed += (_, _) =>
         {
             _settingsWindow = null;
-            TrimHostWorkingSet();
+            ScheduleIdleMemoryTrim(1500);
         };
         _settingsWindow.Show();
         _settingsWindow.Activate();
@@ -1151,13 +1360,119 @@ internal sealed class ShellController : IDisposable
         BroadcastUiState();
     }
 
+    public WallpaperPalette? GetActiveWallpaperPalette()
+    {
+        if (!PinnedStore.Settings.WallpaperTintEnabled) return null;
+        var wp = WallpaperPalette.Current;
+        return wp.HasPalette ? wp : null;
+    }
+
+    public bool TryGetWallpaperAccent(bool isDark, out System.Windows.Media.Color accent)
+    {
+        var wp = GetActiveWallpaperPalette();
+        if (wp == null)
+        {
+            accent = default;
+            return false;
+        }
+        accent = isDark ? wp.AccentDark : wp.AccentLight;
+        return true;
+    }
+
+    public bool TryGetWallpaperShellGradient(bool isDark, out System.Windows.Media.LinearGradientBrush brush)
+    {
+        var wp = GetActiveWallpaperPalette();
+        if (wp == null)
+        {
+            brush = null!;
+            return false;
+        }
+        brush = new System.Windows.Media.LinearGradientBrush(
+            isDark
+                ? new System.Windows.Media.GradientStopCollection
+                {
+                    new(wp.SurfaceDarkTop, 0.00),
+                    new(wp.SurfaceDarkMid, 0.52),
+                    new(wp.SurfaceDarkBot, 1.00),
+                }
+                : new System.Windows.Media.GradientStopCollection
+                {
+                    new(wp.SurfaceLightTop, 0.00),
+                    new(wp.SurfaceLightMid, 0.52),
+                    new(wp.SurfaceLightBot, 1.00),
+                },
+            new System.Windows.Point(0, 0),
+            new System.Windows.Point(0, 1));
+        brush.Freeze();
+        return true;
+    }
+
+    public void SetAutoCheckUpdates(bool enabled)
+    {
+        if (PinnedStore.Settings.AutoCheckUpdates == enabled) return;
+        PinnedStore.Settings.AutoCheckUpdates = enabled;
+        PinnedStore.SaveSettings();
+        Updater.SetAutoCheckEnabled(enabled);
+        BroadcastUiState();
+    }
+
+    public Task<bool> DownloadAndApplyUpdateAsync() =>
+        Updater.DownloadAndInstallAsync(RequestShutdown);
+
+    public void SetWallpaperTintEnabled(bool enabled)
+    {
+        if (PinnedStore.Settings.WallpaperTintEnabled == enabled) return;
+        PinnedStore.Settings.WallpaperTintEnabled = enabled;
+        PinnedStore.SaveSettings();
+        RefreshWallpaperPaletteSurfaces();
+        BroadcastUiState();
+    }
+
+    private void OnWallpaperChanged()
+    {
+        if (_disposed) return;
+        SampleLuminanceNow();
+        BroadcastUiState();
+        _dispatcher.InvokeAsync(async () =>
+        {
+            await Task.Delay(350);
+            if (_disposed) return;
+            SampleLuminanceNow();
+            BroadcastUiState();
+        });
+    }
+
+    private void RefreshWallpaperPaletteSurfaces()
+    {
+        if (_disposed) return;
+        NativeDockStateChanged?.Invoke();
+        NativeTopBarStateChanged?.Invoke();
+        WallpaperThemeRefreshed?.Invoke();
+        if (_statusFlyout is { IsVisible: true }) _statusFlyout.InvalidateLocalizedCaches();
+        if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
+        if (_startMenuWindow is { IsVisible: true }) _startMenuWindow.RefreshTheme();
+        if (_launcherWindow is { IsVisible: true }) _launcherWindow.RefreshTheme();
+        if (_clipboardWindow is { IsVisible: true }) _clipboardWindow.RefreshTheme();
+        if (_altTabWindow is { IsVisible: true }) _altTabWindow.RefreshTheme();
+        if (_onboardingWindow is { IsVisible: true }) _onboardingWindow.RefreshTheme();
+    }
+
     public void SetThemeMode(string theme)
     {
         if (string.Equals(PinnedStore.Settings.Theme, theme, StringComparison.OrdinalIgnoreCase)) return;
         PinnedStore.Settings.Theme = theme;
         PinnedStore.SaveSettings();
+        DynamicIsland.ApplyTheme(theme);
         foreach (var refresh in _surfaceRefreshers) refresh();
-        SampleLuminanceNow();
+        if (UsesAdaptiveLuminance() && !_isFullscreen)
+        {
+            _luminanceTimer.Start();
+            SampleLuminanceNow();
+        }
+        else
+        {
+            _luminanceTimer.Stop();
+        }
         BroadcastUiState();
     }
 
@@ -1336,6 +1651,37 @@ internal sealed class ShellController : IDisposable
         NativeOpenWidgetGalleryRequested?.Invoke();
     }
 
+    public CustomWidgetDefinition SaveCustomWidget(CustomWidgetDefinition def, string rawJson, bool addToDesktop)
+    {
+        var saved = CustomWidgets.Save(def, rawJson);
+        if (addToDesktop && !string.IsNullOrEmpty(saved.Id))
+        {
+            PinnedStore.Settings.ActiveWidgets ??= new List<string>(DefaultStarterWidgets);
+            if (!PinnedStore.Settings.ActiveWidgets.Any(w => string.Equals(w, saved.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                PinnedStore.Settings.ActiveWidgets.Add(saved.Id);
+            }
+            PinnedStore.Settings.ShowDesktopWidgets = true;
+            PinnedStore.SaveSettings();
+        }
+        CustomWidgetReloaded?.Invoke(saved.Id);
+        BroadcastUiState();
+        if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
+        return saved;
+    }
+
+    public void DeleteCustomWidget(string widgetId)
+    {
+        if (string.IsNullOrWhiteSpace(widgetId)) return;
+        PinnedStore.Settings.ActiveWidgets?.RemoveAll(w => string.Equals(w, widgetId, StringComparison.OrdinalIgnoreCase));
+        PinnedStore.Settings.WidgetPositions?.Remove(widgetId);
+        PinnedStore.SaveSettings();
+        CustomWidgets.Delete(widgetId);
+        CustomWidgetReloaded?.Invoke(widgetId);
+        BroadcastUiState();
+        if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
+    }
+
     public void ToggleWidgetActive(string widgetId)
     {
         PinnedStore.Settings.ActiveWidgets ??= new List<string>(DefaultStarterWidgets);
@@ -1395,6 +1741,7 @@ internal sealed class ShellController : IDisposable
         if (!PinnedStore.Settings.IslandHudEnabled) DynamicIsland.DismissHud();
         DownloadTracker.SetEnabled(PinnedStore.Settings.IslandLiveDownloads);
         OtpCodes.SetEnabled(PinnedStore.Settings.IslandLiveOtp);
+        AltTabHook.SetScreenshotMonitorEnabled(PinnedStore.Settings.IslandLiveScreenshots);
         if (!PinnedStore.Settings.IslandLiveTimer && IslandTimer.Current.IsActive) IslandTimer.Cancel();
         BroadcastUiState();
     }
@@ -1426,6 +1773,38 @@ internal sealed class ShellController : IDisposable
         BroadcastUiState();
     }
 
+    private ClipboardWindow GetClipboardWindow()
+    {
+        _clipboardWindow ??= new ClipboardWindow(this);
+        return _clipboardWindow;
+    }
+
+    public void ToggleClipboardWindow(bool fromBarClick = false, double? anchorScreenX = null)
+    {
+        if (!PinnedStore.Settings.ClipboardHistoryEnabled) return;
+        if (fromBarClick) HideBarTooltip();
+        GetClipboardWindow().Toggle(fromBarClick, anchorScreenX);
+    }
+
+    public void SetClipboardHistoryEnabled(bool enabled)
+    {
+        PinnedStore.Settings.ClipboardHistoryEnabled = enabled;
+        PinnedStore.SaveSettings();
+        ClipboardStash.SetEnabled(enabled);
+        IslandEvents.UpdateSettings(PinnedStore.Settings);
+        AltTabHook.SetWinVEnabled(enabled && PinnedStore.Settings.ClipboardWinVEnabled);
+        if (!enabled) _clipboardWindow?.ForceHideImmediate();
+        BroadcastUiState();
+    }
+
+    public void SetClipboardWinVEnabled(bool enabled)
+    {
+        PinnedStore.Settings.ClipboardWinVEnabled = enabled;
+        PinnedStore.SaveSettings();
+        AltTabHook.SetWinVEnabled(PinnedStore.Settings.ClipboardHistoryEnabled && enabled);
+        BroadcastUiState();
+    }
+
     public void SetShowPhoneCompanion(bool show)
     {
         PinnedStore.Settings.ShowPhoneCompanion = show;
@@ -1440,6 +1819,13 @@ internal sealed class ShellController : IDisposable
         PinnedStore.Settings.TargetMonitorDevice = normalized;
         PinnedStore.SaveSettings();
         Monitors.SetPreferredDevice(normalized);
+        BroadcastUiState();
+    }
+
+    public void SetPopupsFollowCursorMonitor(bool enabled)
+    {
+        PinnedStore.Settings.PopupsFollowCursorMonitor = enabled;
+        PinnedStore.SaveSettings();
         BroadcastUiState();
     }
 
@@ -1466,6 +1852,52 @@ internal sealed class ShellController : IDisposable
         if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
 
+    public void SetTopBarSize(string size)
+    {
+        string normalized = AppBarManager.NormalizeSizePreset(size);
+        if (string.Equals(AppBarManager.NormalizeSizePreset(PinnedStore.Settings.TopBarSize), normalized, StringComparison.Ordinal)) return;
+        PinnedStore.Settings.TopBarSize = normalized;
+        PinnedStore.SaveSettings();
+        ApplyBarSizeChange(topBarChanged: true);
+    }
+
+    public void SetDockSize(string size)
+    {
+        string normalized = AppBarManager.NormalizeSizePreset(size);
+        if (string.Equals(AppBarManager.NormalizeSizePreset(PinnedStore.Settings.DockSize), normalized, StringComparison.Ordinal)) return;
+        PinnedStore.Settings.DockSize = normalized;
+        PinnedStore.SaveSettings();
+        ApplyBarSizeChange(topBarChanged: false);
+    }
+
+    private void ApplyBarSizeChange(bool topBarChanged)
+    {
+        if (_disposed) return;
+        AppBarManager.ApplySizePresets(PinnedStore.Settings.TopBarSize, PinnedStore.Settings.DockSize);
+
+        TooltipHud.HideImmediate();
+        DockPreview.HideImmediate();
+        FlyoutMenu.Hide();
+        StatusFlyout.CloseFlyout();
+
+        if (topBarChanged)
+        {
+            _setTopBarHeight?.Invoke(AppBarManager.TopBarDipHeight);
+        }
+        else
+        {
+            _setDockHeight?.Invoke(AppBarManager.BottomBarDipHeight);
+            UpdateDockWindowWidth();
+        }
+
+        foreach (var refresh in _surfaceRefreshers) refresh();
+        EnsureDynamicIslandAboveStatusBar();
+        TickIntelliHide(forceOverlapRefresh: true);
+        WorkAreaGuard.ClampAllVisibleWindows();
+        SampleLuminanceNow();
+        BroadcastUiState();
+    }
+
     public void SetLanguage(string languageSetting)
     {
         string normalized = string.IsNullOrWhiteSpace(languageSetting) ? "auto" : languageSetting.Trim();
@@ -1485,6 +1917,7 @@ internal sealed class ShellController : IDisposable
     private void ApplyLanguageRefresh()
     {
         _statusFlyout?.InvalidateLocalizedCaches();
+        _onboardingWindow?.RefreshLocale();
         LauncherIndex.InvalidateLocalizedEntries();
         SystemStatus.InvalidateLocalizedCache();
         WindowTracker.RefreshNow();
@@ -1547,16 +1980,44 @@ internal sealed class ShellController : IDisposable
         }
     }
 
-    private static void TrimHostWorkingSet()
+    public void ScheduleIdleMemoryTrim(int delayMs = 3500)
     {
-        try
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
         {
-            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
-            using var proc = Process.GetCurrentProcess();
-            Win32Native.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+            _dispatcher.BeginInvoke(() => ScheduleIdleMemoryTrim(delayMs), DispatcherPriority.Background);
+            return;
         }
-        catch { }
+        _idleTrimTimer.Stop();
+        _idleTrimTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(800, delayMs));
+        _idleTrimTimer.Start();
+    }
+
+    private void TrimHostWorkingSet()
+    {
+        if (_disposed) return;
+        if (Interlocked.CompareExchange(ref _trimmingMemory, 1, 0) != 0) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                using var proc = Process.GetCurrentProcess();
+                if (!Win32Native.K32EmptyWorkingSet(proc.Handle))
+                {
+                    Win32Native.SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+                }
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _trimmingMemory, 0);
+            }
+        });
     }
 
     public void Dispose()
@@ -1568,7 +2029,7 @@ internal sealed class ShellController : IDisposable
         _luminanceTimer.Stop();
         _intelliHideTimer.Stop();
         _dockHwndHideDelayTimer.Stop();
-        _startupTrimTimer.Stop();
+        _idleTrimTimer.Stop();
         TopLuminance.Dispose();
         BottomLuminance.Dispose();
         _tooltipHud?.Close();
@@ -1581,20 +2042,31 @@ internal sealed class ShellController : IDisposable
         _launcherWindow = null;
         _startMenuWindow?.Close();
         _startMenuWindow = null;
+        _clipboardWindow?.Close();
+        _clipboardWindow = null;
+        _annotatorWindow?.Close();
+        _annotatorWindow = null;
+        _onboardingWindow?.Close();
+        _onboardingWindow = null;
         _settingsWindow?.Close();
         _settingsWindow = null;
         NativeFlyouts.Dispose();
         DynamicIsland.Close();
         AltTabHook.Dispose();
+        FocusHandoff.Dispose();
         WindowTracker.Dispose();
         DesktopItems.Dispose();
         ShellContextMenu.Dispose();
         MediaSession.Dispose();
+        Bluetooth.Dispose();
         IslandEvents.Dispose();
+        ClipboardStash.Dispose();
         DownloadTracker.Dispose();
         IslandTimer.Dispose();
         OtpCodes.Dispose();
         Weather.Dispose();
+        WallpaperPalette.Dispose();
+        Updater.Dispose();
         SystemStatus.Dispose();
         DesktopGuard.Dispose();
         WorkAreaGuard.Dispose();

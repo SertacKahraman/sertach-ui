@@ -90,7 +90,7 @@ public partial class DynamicIslandWindow
     internal void ShowHud(IslandHudNotification n)
     {
         if (_isFullscreenHidden || !IsVisible) return;
-        if (_isExpanded || _otpActive) return; // never interrupt an active Login Code or expanded card
+        if (_isExpanded || _otpActive || _shotActive) return; // never interrupt an active Login Code, screenshot preview, or expanded card
 
         bool inPlace = _hudActive && _hudCurrent != null && _hudCurrent.Kind == n.Kind && SupportsInPlaceUpdate(n.Kind);
         _hudCurrent = n;
@@ -250,7 +250,7 @@ public partial class DynamicIslandWindow
         HudTextStack.Margin = new Thickness(11, 0, 10, 0);
         HudTitleText.MaxWidth = double.PositiveInfinity;
         HudSubtitleText.MaxWidth = double.PositiveInfinity;
-        HudTitleText.Foreground = new SolidColorBrush(Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF));
+        HudTitleText.Foreground = new SolidColorBrush(IslandInk(0xF7, 0xF0));
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -302,6 +302,9 @@ public partial class DynamicIslandWindow
                 break;
             case IslandHudKind.DownloadComplete:
                 BuildDownloadCompleteHud(n);
+                break;
+            case IslandHudKind.UpdateAvailable:
+                BuildUpdateAvailableHud(n);
                 break;
         }
 
@@ -384,7 +387,7 @@ public partial class DynamicIslandWindow
         host.Children.Add(new Border
         {
             CornerRadius = new CornerRadius(3),
-            Background = new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(IslandGlass(0x2E, 0x1E)),
         });
 
         var scale = new ScaleTransform(0, 1);
@@ -422,7 +425,7 @@ public partial class DynamicIslandWindow
             FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(color ?? Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)),
+            Foreground = new SolidColorBrush(color ?? IslandInk(0xF2, 0xEC)),
             MinWidth = 30,
             TextAlignment = TextAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
@@ -447,15 +450,15 @@ public partial class DynamicIslandWindow
         bool muted = n.Flag;
         HudSubtitleText.Visibility = Visibility.Collapsed;
 
-        var glyph = MakeGlyph(VolumeGlyphFor(pct, muted), 19, muted ? HudRed : Colors.White);
+        var glyph = MakeGlyph(VolumeGlyphFor(pct, muted), 19, muted ? HudRed : IslandInk(0xFF, 0xF0));
         glyph.RenderTransform = new TranslateTransform();
         HudIconHost.Children.Add(glyph);
         _hudLevelGlyph = glyph;
         PopIn(glyph, 0.55);
         if (muted) ShakeElement(glyph);
 
-        AddLevelBar(new SolidColorBrush(muted ? Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF) : Colors.White), muted ? 0 : pct / 100.0);
-        _hudPercentText = AddPercentText(pct, muted ? Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF) : null);
+        AddLevelBar(new SolidColorBrush(muted ? IslandGlass(0x66, 0x40) : IslandInk(0xFF, 0xEC)), muted ? 0 : pct / 100.0);
+        _hudPercentText = AddPercentText(pct, muted ? IslandInk(0x88, 0x80) : null);
     }
 
     private void ShakeElement(FrameworkElement el)
@@ -496,7 +499,9 @@ public partial class DynamicIslandWindow
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         });
 
-        var gold = new LinearGradientBrush(Color.FromRgb(255, 196, 60), Colors.White, 0);
+        var gold = _isLightTheme
+            ? new LinearGradientBrush(Color.FromRgb(0xD9, 0x77, 0x06), Color.FromRgb(0xF5, 0x9E, 0x0B), 0)
+            : new LinearGradientBrush(Color.FromRgb(255, 196, 60), Colors.White, 0);
         AddLevelBar(gold, pct / 100.0);
         _hudPercentText = AddPercentText(pct);
     }
@@ -514,19 +519,19 @@ public partial class DynamicIslandWindow
                 string nextGlyph = VolumeGlyphFor(pct, muted);
                 bool glyphChanged = _hudLevelGlyph.Text != nextGlyph;
                 _hudLevelGlyph.Text = nextGlyph;
-                _hudLevelGlyph.Foreground = new SolidColorBrush(muted ? HudRed : Colors.White);
+                _hudLevelGlyph.Foreground = new SolidColorBrush(muted ? HudRed : IslandInk(0xFF, 0xF0));
                 if (muted && glyphChanged) ShakeElement(_hudLevelGlyph);
                 else if (glyphChanged) PopIn(_hudLevelGlyph, 0.82, amplitude: 0.6, durationMs: 260);
             }
             if (_hudBarFill != null)
             {
-                _hudBarFill.Background = new SolidColorBrush(muted ? Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF) : Colors.White);
+                _hudBarFill.Background = new SolidColorBrush(muted ? IslandGlass(0x66, 0x40) : IslandInk(0xFF, 0xEC));
             }
             AnimateBarTo(muted ? 0 : pct / 100.0, 160);
             if (_hudPercentText != null)
             {
                 _hudPercentText.Text = $"{pct}";
-                _hudPercentText.Foreground = new SolidColorBrush(muted ? Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
+                _hudPercentText.Foreground = new SolidColorBrush(muted ? IslandInk(0x88, 0x80) : IslandInk(0xF2, 0xEC));
             }
         }
         else if (n.Kind == IslandHudKind.Brightness)
@@ -559,7 +564,7 @@ public partial class DynamicIslandWindow
             ? HudGreen
             : low
                 ? (pct <= 10 ? HudRed : HudOrange)
-                : (pct <= 20 ? HudOrange : Colors.White);
+                : (pct <= 20 ? HudOrange : IslandInk(0xFF, 0xEC));
 
         var root = new Grid { Width = 30, Height = 30 };
 
@@ -569,7 +574,7 @@ public partial class DynamicIslandWindow
             Height = 13,
             CornerRadius = new CornerRadius(3.8),
             BorderThickness = new Thickness(1.4),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(IslandInk(0xD8, 0xB8)),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(1, 0, 0, 0),
@@ -591,7 +596,7 @@ public partial class DynamicIslandWindow
             Width = 2.2,
             Height = 5,
             CornerRadius = new CornerRadius(0, 1.2, 1.2, 0),
-            Background = new SolidColorBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(IslandInk(0xC8, 0xB0)),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(26.6, 0, 0, 0),
@@ -608,7 +613,7 @@ public partial class DynamicIslandWindow
 
         if (charging)
         {
-            var bolt = MakeGlyph("\uE945", 11.5, Colors.White);
+            var bolt = MakeGlyph("\uE945", 11.5, IslandInk(0xFF, 0xF0));
             bolt.Margin = new Thickness(0, 0, 3, 0);
             var glow = new DropShadowEffect { Color = HudGreen, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.9 };
             bolt.Effect = glow;
@@ -644,7 +649,7 @@ public partial class DynamicIslandWindow
     private void BuildAudioDeviceHud(IslandHudNotification n)
     {
         bool headset = n.Flag;
-        Color accent = headset ? HudBlue : Colors.White;
+        Color accent = headset ? HudBlue : IslandInk(0xFF, 0xF0);
 
         for (int i = 0; i < 2; i++)
         {
@@ -683,9 +688,38 @@ public partial class DynamicIslandWindow
 
         if (headset)
         {
-            var bt = MakeGlyph("\uE702", 13, HudBlue);
-            HudRightHost.Children.Add(bt);
-            PopIn(bt, 0.2, delayMs: 260, amplitude: 0.8);
+            if (n.Percent is > 0 and <= 100)
+            {
+                Color batColor = n.Percent.Value <= 15
+                    ? Color.FromRgb(239, 68, 68)
+                    : n.Percent.Value <= 29
+                        ? Color.FromRgb(245, 158, 11)
+                        : Color.FromRgb(52, 211, 153);
+                var rightStack = new StackPanel
+                {
+                    Orientation = System.Windows.Controls.Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                rightStack.Children.Add(MakeGlyph("\uE702", 12, HudBlue));
+                rightStack.Children.Add(new TextBlock
+                {
+                    Text = $"{n.Percent.Value}%",
+                    Margin = new Thickness(4, 0, 0, 0),
+                    FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(batColor),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                HudRightHost.Children.Add(rightStack);
+                PopIn(rightStack, 0.25, delayMs: 220, amplitude: 0.65);
+            }
+            else
+            {
+                var bt = MakeGlyph("\uE702", 13, HudBlue);
+                HudRightHost.Children.Add(bt);
+                PopIn(bt, 0.2, delayMs: 260, amplitude: 0.8);
+            }
         }
     }
 
@@ -693,7 +727,7 @@ public partial class DynamicIslandWindow
     private void BuildUsbHud(IslandHudNotification n)
     {
         bool connected = n.Kind == IslandHudKind.UsbConnected;
-        var icon = MakeGlyph("\uE88E", 18, Colors.White);
+        var icon = MakeGlyph("\uE88E", 18, IslandInk(0xFF, 0xF0));
         var tt = new TranslateTransform(0, connected ? -12 : 0);
         icon.RenderTransform = tt;
         HudIconHost.Children.Add(icon);
@@ -713,18 +747,18 @@ public partial class DynamicIslandWindow
                 {
                     CornerRadius = new CornerRadius(11),
                     Padding = new Thickness(12, 3.5, 12, 4),
-                    Background = new SolidColorBrush(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)),
+                    Background = new SolidColorBrush(IslandGlass(0x2C, 0x18)),
                     Child = new TextBlock
                     {
                         Text = n.ActionLabel,
                         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
                         FontSize = 11.5,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = Brushes.White,
+                        Foreground = new SolidColorBrush(IslandInk(0xFF, 0xF0)),
                     },
                 };
-                pill.MouseEnter += (_, _) => pill.Background = new SolidColorBrush(Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF));
-                pill.MouseLeave += (_, _) => pill.Background = new SolidColorBrush(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF));
+                pill.MouseEnter += (_, _) => pill.Background = new SolidColorBrush(IslandGlass(0x48, 0x26));
+                pill.MouseLeave += (_, _) => pill.Background = new SolidColorBrush(IslandGlass(0x2C, 0x18));
                 HudRightHost.Children.Add(pill);
                 PopIn(pill, 0.6, delayMs: 220, amplitude: 0.5);
             }
@@ -748,7 +782,7 @@ public partial class DynamicIslandWindow
 
         if (connected && ethernet)
         {
-            var eth = MakeGlyph("\uE839", 18, Colors.White);
+            var eth = MakeGlyph("\uE839", 18, IslandInk(0xFF, 0xF0));
             HudIconHost.Children.Add(eth);
             PopIn(eth, 0.3, amplitude: 0.6);
             AddStatusDot(HudGreen, 260);
@@ -761,7 +795,7 @@ public partial class DynamicIslandWindow
             string[] layers = { "\uE872", "\uE873", "\uE874", "\uE701" };
             for (int i = 0; i < layers.Length; i++)
             {
-                var g = MakeGlyph(layers[i], 18, Colors.White);
+                var g = MakeGlyph(layers[i], 18, IslandInk(0xFF, 0xF0));
                 g.Opacity = 0;
                 HudIconHost.Children.Add(g);
                 g.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160))
@@ -774,8 +808,8 @@ public partial class DynamicIslandWindow
         }
 
         // Disconnected: dimmed Wi-Fi with an animated red slash
-        HudTitleText.Foreground = new SolidColorBrush(Color.FromRgb(255, 140, 130));
-        var dim = MakeGlyph("\uE701", 18, Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF));
+        HudTitleText.Foreground = new SolidColorBrush(_isLightTheme ? Color.FromRgb(220, 38, 38) : Color.FromRgb(255, 140, 130));
+        var dim = MakeGlyph("\uE701", 18, IslandInk(0x70, 0x60));
         HudIconHost.Children.Add(dim);
         var slash = new Line
         {
@@ -839,7 +873,7 @@ public partial class DynamicIslandWindow
                 Height = 30,
                 CornerRadius = new CornerRadius(7),
                 BorderThickness = new Thickness(1),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(IslandGlass(0x40, 0x28)),
                 Background = new ImageBrush(n.PreviewThumbnail) { Stretch = Stretch.UniformToFill },
                 RenderTransformOrigin = new Point(0.5, 0.5),
             };
@@ -854,7 +888,7 @@ public partial class DynamicIslandWindow
         }
         else
         {
-            var icon = MakeGlyph(n.Kind == IslandHudKind.ClipboardFiles ? "\uE8B7" : "\uE8C8", 17, Colors.White);
+            var icon = MakeGlyph(n.Kind == IslandHudKind.ClipboardFiles ? "\uE8B7" : "\uE8C8", 17, IslandInk(0xFF, 0xF0));
             HudIconHost.Children.Add(icon);
             PopIn(icon, 0.4, amplitude: 0.6);
         }
@@ -862,14 +896,14 @@ public partial class DynamicIslandWindow
         HudRightHost.Children.Add(BuildAnimatedCheck(delayMs: 200));
     }
 
-    private Grid BuildAnimatedCheck(int delayMs)
+    private Grid BuildAnimatedCheck(int delayMs, double size = 21)
     {
-        var host = new Grid { Width = 21, Height = 21 };
+        var host = new Grid { Width = size, Height = size };
         var circle = new Ellipse { Fill = new SolidColorBrush(HudGreen) };
         host.Children.Add(circle);
         var check = new Path
         {
-            Data = Geometry.Parse("M6,10.8 L9.2,13.8 L15.2,7.4"),
+            Data = Geometry.Parse("M5.8,10.8 L9.3,14.2 L15.4,7.2"),
             Stroke = Brushes.White,
             StrokeThickness = 2.1,
             StrokeStartLineCap = PenLineCap.Round,
@@ -878,7 +912,13 @@ public partial class DynamicIslandWindow
             StrokeDashArray = new DoubleCollection { 7, 7 },
             StrokeDashOffset = 7,
         };
-        host.Children.Add(check);
+        var checkLayer = new Grid { Width = 21, Height = 21 };
+        checkLayer.Children.Add(check);
+        host.Children.Add(new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            Child = checkLayer,
+        });
 
         PopIn(host, 0, delayMs: delayMs, amplitude: 0.8, durationMs: 340);
         check.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(7, 0, TimeSpan.FromMilliseconds(280))
@@ -1088,16 +1128,14 @@ public partial class DynamicIslandWindow
         });
 
         HudTitleText.Foreground = new SolidColorBrush(on
-            ? Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF)
-            : Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF));
+            ? IslandInk(0xF7, 0xF0)
+            : IslandInk(0xA8, 0x9C));
     }
 
     // ── Download Complete ────────────────────────────────────────────────
     private void BuildDownloadCompleteHud(IslandHudNotification n)
     {
-        var check = BuildAnimatedCheck(delayMs: 80);
-        check.Width = 26;
-        check.Height = 26;
+        var check = BuildAnimatedCheck(delayMs: 80, size: 26);
         HudIconHost.Children.Add(check);
 
         if (!string.IsNullOrWhiteSpace(n.ActionLabel))
@@ -1106,20 +1144,79 @@ public partial class DynamicIslandWindow
             {
                 CornerRadius = new CornerRadius(11),
                 Padding = new Thickness(12, 3.5, 12, 4),
-                Background = new SolidColorBrush(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF)),
+                Background = new SolidColorBrush(IslandGlass(0x2C, 0x18)),
                 Child = new TextBlock
                 {
                     Text = n.ActionLabel,
                     FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = Brushes.White,
+                    Foreground = new SolidColorBrush(IslandInk(0xFF, 0xF0)),
                 },
             };
-            pill.MouseEnter += (_, _) => pill.Background = new SolidColorBrush(Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF));
-            pill.MouseLeave += (_, _) => pill.Background = new SolidColorBrush(Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF));
+            pill.MouseEnter += (_, _) => pill.Background = new SolidColorBrush(IslandGlass(0x48, 0x26));
+            pill.MouseLeave += (_, _) => pill.Background = new SolidColorBrush(IslandGlass(0x2C, 0x18));
             HudRightHost.Children.Add(pill);
             PopIn(pill, 0.6, delayMs: 180, amplitude: 0.5);
+        }
+    }
+
+    // ── Update Available ─────────────────────────────────────────────────
+    internal void ShowUpdateAvailableHud(AppUpdateInfo info, Action onInspectClick)
+    {
+        if (_isFullscreenHidden || !IsVisible) return;
+        ShowHud(new IslandHudNotification(
+            Kind: IslandHudKind.UpdateAvailable,
+            Title: Loc.T("settings.updates.availableTitle", info.Version.ToString(3)),
+            Subtitle: info.Title,
+            DurationMs: 6500,
+            ActionLabel: Loc.T("update.islandViewBtn"),
+            OnClickAction: onInspectClick));
+    }
+
+    private void BuildUpdateAvailableHud(IslandHudNotification n)
+    {
+        var badge = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Background = new SolidColorBrush(Color.FromArgb(0x38, 0x38, 0xBD, 0xF8)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 0x38, 0xBD, 0xF8)),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = "\uE895",
+                FontFamily = IconFont,
+                FontSize = 13,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        HudIconHost.Children.Add(badge);
+        PopIn(badge, 0.65, delayMs: 70, amplitude: 0.45);
+
+        if (!string.IsNullOrWhiteSpace(n.ActionLabel))
+        {
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 3.5, 12, 4),
+                Background = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)),
+                Child = new TextBlock
+                {
+                    Text = n.ActionLabel,
+                    FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x0A, 0x14, 0x1C)),
+                },
+            };
+            pill.MouseEnter += (_, _) => pill.Background = new SolidColorBrush(Color.FromRgb(0x60, 0xCE, 0xFC));
+            pill.MouseLeave += (_, _) => pill.Background = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8));
+            HudRightHost.Children.Add(pill);
+            PopIn(pill, 0.6, delayMs: 160, amplitude: 0.5);
         }
     }
 }

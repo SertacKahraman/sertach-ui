@@ -9,17 +9,27 @@
         ShowActivated="False"
         Topmost="True"
         SizeToContent="WidthAndHeight">
-    <Border x:Name="PillBorder"
-            CornerRadius="12"
-            Padding="11,6"
-            BorderThickness="1"
-            Background="#EE242424"
-            BorderBrush="#1AFFFFFF"
-            MaxWidth="312">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="20" ShadowDepth="5" Opacity="0.48" Color="#000000" />
-        </Border.Effect>
-        <Grid>
+    <Grid>
+        <Border CornerRadius="{Binding CornerRadius, ElementName=PillBorder}"
+                Background="{Binding Background, ElementName=PillBorder}"
+                IsHitTestVisible="False">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="20" ShadowDepth="5" Opacity="0.48" Color="#000000" />
+            </Border.Effect>
+        </Border>
+        <Border x:Name="PillBorder"
+                CornerRadius="12"
+                Padding="11,6"
+                BorderThickness="1"
+                Background="#EE242424"
+                BorderBrush="#1AFFFFFF"
+                MaxWidth="312"
+                UseLayoutRounding="True"
+                SnapsToDevicePixels="True"
+                TextOptions.TextFormattingMode="Display"
+                TextOptions.TextRenderingMode="ClearType"
+                RenderOptions.ClearTypeHint="Enabled">
+            <Grid>
             <!-- Simple text tooltip & Volume HUD (no status dot) -->
             <StackPanel x:Name="SimpleHudPanel"
                         Orientation="Horizontal"
@@ -88,4 +98,5 @@
             </StackPanel>
         </Grid>
     </Border>
+    </Grid>
 </Window>

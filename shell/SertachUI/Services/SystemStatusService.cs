@@ -275,6 +275,12 @@ internal sealed class SystemStatusService : IDisposable
 
     public bool SetDefaultAudioOutputDevice(string deviceId) => _audio.SetDefaultOutputDevice(deviceId);
 
+    public List<AudioAppSessionInfo> GetAppAudioSessions() => _audio.GetAppAudioSessions();
+
+    public void SetAppSessionVolume(string sessionKey, int volume) => _audio.SetAppSessionVolume(sessionKey, volume);
+
+    public bool SetAppSessionMute(string sessionKey, bool muted) => _audio.SetAppSessionMute(sessionKey, muted);
+
     public (string DeviceName, bool IsHeadsetOrBluetooth) RebindAndDescribeAudioDevice(string? deviceId) =>
         _audio.RebindAndDescribeOutputDevice(deviceId);
 
@@ -1154,7 +1160,44 @@ internal sealed class SystemStatusService : IDisposable
         }
     }
 
+    private static bool? _wmiBrightnessSupported;
+    private static bool? _ddcBrightnessSupported;
+    private static int _lastDdcPercent = 100;
+    private static DateTime _lastDdcReadUtc = DateTime.MinValue;
+    private static int _pendingDdcBrightness = -1;
+    private static int _ddcWorkerActive;
+
+    private const string NightLightRegPath =
+        @"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+
+    private static readonly byte[] NightLightSignature = { 0x43, 0x42, 0x01, 0x00 };
+
     public static bool TryGetBrightness(out int percent)
+    {
+        if (_wmiBrightnessSupported != false && TryGetWmiBrightness(out percent))
+        {
+            _wmiBrightnessSupported = true;
+            return true;
+        }
+        _wmiBrightnessSupported = false;
+
+        return TryGetDdcBrightness(out percent);
+    }
+
+    public static void SetBrightness(int percent)
+    {
+        int clamped = Math.Clamp(percent, 0, 100);
+        if (_wmiBrightnessSupported != false && TrySetWmiBrightness(clamped))
+        {
+            _wmiBrightnessSupported = true;
+            return;
+        }
+        _wmiBrightnessSupported = false;
+
+        QueueDdcBrightness(clamped);
+    }
+
+    private static bool TryGetWmiBrightness(out int percent)
     {
         percent = 100;
         object? locator = null;
@@ -1199,18 +1242,17 @@ internal sealed class SystemStatusService : IDisposable
         return false;
     }
 
-    public static void SetBrightness(int percent)
+    private static bool TrySetWmiBrightness(int clamped)
     {
-        int clamped = Math.Clamp(percent, 0, 100);
         object? locator = null;
         object? svc = null;
         object? items = null;
         try
         {
             Type? locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
-            if (locatorType == null) return;
+            if (locatorType == null) return false;
             locator = Activator.CreateInstance(locatorType);
-            if (locator == null) return;
+            if (locator == null) return false;
 
             svc = ((dynamic)locator).ConnectServer(".", @"root\WMI");
             items = ((dynamic)svc).ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods");
@@ -1225,7 +1267,7 @@ internal sealed class SystemStatusService : IDisposable
                     inParams.Properties_.Item("Timeout").Value = 1;
                     inParams.Properties_.Item("Brightness").Value = (byte)clamped;
                     item.ExecMethod_("WmiSetBrightness", inParams);
-                    return;
+                    return true;
                 }
                 finally
                 {
@@ -1245,6 +1287,263 @@ internal sealed class SystemStatusService : IDisposable
             if (svc != null && Marshal.IsComObject(svc)) Marshal.ReleaseComObject(svc);
             if (locator != null && Marshal.IsComObject(locator)) Marshal.ReleaseComObject(locator);
         }
+        return false;
+    }
+
+    private static IntPtr ResolveTargetHMonitor()
+    {
+        var mon = MonitorService.GetTargetMonitor();
+        var pt = new Win32Native.POINT
+        {
+            X = mon.Bounds.Left + mon.Bounds.Width / 2,
+            Y = mon.Bounds.Top + mon.Bounds.Height / 2,
+        };
+        return Win32Native.MonitorFromPoint(pt, Win32Native.MONITOR_DEFAULTTONEAREST);
+    }
+
+    private static bool TryGetDdcBrightness(out int percent)
+    {
+        percent = _lastDdcPercent;
+        if (_ddcBrightnessSupported == true && (DateTime.UtcNow - _lastDdcReadUtc).TotalSeconds < 3.0)
+        {
+            return true;
+        }
+        if (_ddcBrightnessSupported == false && (DateTime.UtcNow - _lastDdcReadUtc).TotalSeconds < 15.0)
+        {
+            return false;
+        }
+
+        IntPtr hMon = ResolveTargetHMonitor();
+        if (hMon == IntPtr.Zero) return false;
+
+        Win32Native.PHYSICAL_MONITOR[]? monitors = null;
+        uint count = 0;
+        try
+        {
+            if (!Win32Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out count) || count == 0)
+            {
+                _ddcBrightnessSupported = false;
+                _lastDdcReadUtc = DateTime.UtcNow;
+                return false;
+            }
+
+            monitors = new Win32Native.PHYSICAL_MONITOR[count];
+            if (!Win32Native.GetPhysicalMonitorsFromHMONITOR(hMon, count, monitors))
+            {
+                _ddcBrightnessSupported = false;
+                _lastDdcReadUtc = DateTime.UtcNow;
+                return false;
+            }
+
+            foreach (var pm in monitors)
+            {
+                if (pm.hPhysicalMonitor == IntPtr.Zero) continue;
+                if (Win32Native.GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint cur, out uint max) && max > min)
+                {
+                    percent = Math.Clamp((int)Math.Round((cur - min) * 100.0 / (max - min)), 0, 100);
+                    _lastDdcPercent = percent;
+                    _lastDdcReadUtc = DateTime.UtcNow;
+                    _ddcBrightnessSupported = true;
+                    return true;
+                }
+            }
+
+            _ddcBrightnessSupported = false;
+            _lastDdcReadUtc = DateTime.UtcNow;
+            return false;
+        }
+        catch
+        {
+            _ddcBrightnessSupported = false;
+            _lastDdcReadUtc = DateTime.UtcNow;
+            return false;
+        }
+        finally
+        {
+            if (monitors != null && count > 0)
+            {
+                try { Win32Native.DestroyPhysicalMonitors(count, monitors); } catch { }
+            }
+        }
+    }
+
+    private static void QueueDdcBrightness(int clamped)
+    {
+        _lastDdcPercent = clamped;
+        _lastDdcReadUtc = DateTime.UtcNow;
+        Interlocked.Exchange(ref _pendingDdcBrightness, clamped);
+
+        if (Interlocked.CompareExchange(ref _ddcWorkerActive, 1, 0) != 0) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    int target = Interlocked.Exchange(ref _pendingDdcBrightness, -1);
+                    if (target < 0) break;
+                    ApplyDdcBrightnessCore(target);
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _ddcWorkerActive, 0);
+                if (Volatile.Read(ref _pendingDdcBrightness) >= 0)
+                {
+                    QueueDdcBrightness(Volatile.Read(ref _pendingDdcBrightness));
+                }
+            }
+        });
+    }
+
+    private static void ApplyDdcBrightnessCore(int clamped)
+    {
+        IntPtr hMon = ResolveTargetHMonitor();
+        if (hMon == IntPtr.Zero) return;
+
+        Win32Native.PHYSICAL_MONITOR[]? monitors = null;
+        uint count = 0;
+        try
+        {
+            if (!Win32Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out count) || count == 0) return;
+            monitors = new Win32Native.PHYSICAL_MONITOR[count];
+            if (!Win32Native.GetPhysicalMonitorsFromHMONITOR(hMon, count, monitors)) return;
+
+            foreach (var pm in monitors)
+            {
+                if (pm.hPhysicalMonitor == IntPtr.Zero) continue;
+                if (Win32Native.GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out _, out uint max) && max > min)
+                {
+                    uint raw = min + (uint)Math.Round(clamped * (max - min) / 100.0);
+                    raw = Math.Clamp(raw, min, max);
+                    Win32Native.SetMonitorBrightness(pm.hPhysicalMonitor, raw);
+                    _lastDdcPercent = clamped;
+                    _lastDdcReadUtc = DateTime.UtcNow;
+                    _ddcBrightnessSupported = true;
+                    return;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore unsupported monitors silently
+        }
+        finally
+        {
+            if (monitors != null && count > 0)
+            {
+                try { Win32Native.DestroyPhysicalMonitors(count, monitors); } catch { }
+            }
+        }
+    }
+
+    // ─── Windows Night Light (CloudStore bluelightreductionstate) ────────────
+
+    public static bool IsNightLightEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(NightLightRegPath, writable: false);
+            if (key?.GetValue("Data") is not byte[] data) return false;
+            int innerIdx = FindSecondSignatureIndex(data);
+            return innerIdx > 0 && innerIdx + 5 < data.Length
+                && data[innerIdx + 4] == 0x10
+                && data[innerIdx + 5] == 0x00;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool ToggleNightLight()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(NightLightRegPath, writable: true);
+            byte[] data = key.GetValue("Data") as byte[] ?? new byte[]
+            {
+                0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00,
+                0x2A, 0x06, 0x82, 0xD0, 0xA2, 0xD8, 0x06, 0x2A,
+                0x2B, 0x0E, 0x05, 0x43, 0x42, 0x01, 0x00, 0x00,
+                0x00, 0x00, 0x00,
+            };
+
+            int innerIdx = FindSecondSignatureIndex(data);
+            if (innerIdx <= 0) return false;
+
+            bool currentlyOn = innerIdx + 5 < data.Length
+                && data[innerIdx + 4] == 0x10
+                && data[innerIdx + 5] == 0x00;
+
+            var list = new List<byte>(data);
+            bool nextOn = !currentlyOn;
+            if (nextOn)
+            {
+                list[innerIdx - 1] = (byte)Math.Min(255, list[innerIdx - 1] + 2);
+                list.Insert(innerIdx + 4, 0x10);
+                list.Insert(innerIdx + 5, 0x00);
+            }
+            else
+            {
+                if (list[innerIdx - 1] >= 2) list[innerIdx - 1] = (byte)(list[innerIdx - 1] - 2);
+                list.RemoveRange(innerIdx + 4, 2);
+            }
+
+            // Bump LEB128 Unix timestamp right after 2A 06 (offset 10)
+            if (list.Count > 11 && list[8] == 0x2A && list[9] == 0x06)
+            {
+                ulong oldTs = 0;
+                int shift = 0;
+                int pos = 10;
+                while (pos < list.Count && shift <= 63)
+                {
+                    byte b = list[pos++];
+                    oldTs |= (ulong)(b & 0x7F) << shift;
+                    if ((b & 0x80) == 0) break;
+                    shift += 7;
+                }
+                int oldLen = pos - 10;
+                ulong nowTs = (ulong)Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                ulong nextTs = Math.Max(oldTs + 1, nowTs);
+                var encoded = new List<byte>(8);
+                do
+                {
+                    byte b = (byte)(nextTs & 0x7F);
+                    nextTs >>= 7;
+                    if (nextTs != 0) b |= 0x80;
+                    encoded.Add(b);
+                } while (nextTs != 0);
+
+                list.RemoveRange(10, oldLen);
+                list.InsertRange(10, encoded);
+            }
+
+            key.SetValue("Data", list.ToArray(), RegistryValueKind.Binary);
+            return nextOn;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static int FindSecondSignatureIndex(byte[] data)
+    {
+        int found = 0;
+        for (int i = 0; i <= data.Length - NightLightSignature.Length; i++)
+        {
+            if (data[i] == NightLightSignature[0]
+                && data[i + 1] == NightLightSignature[1]
+                && data[i + 2] == NightLightSignature[2]
+                && data[i + 3] == NightLightSignature[3])
+            {
+                found++;
+                if (found == 2) return i;
+            }
+        }
+        return -1;
     }
 
     public void CycleKeyboardLayout(IntPtr targetHwnd)
@@ -1257,6 +1556,33 @@ internal sealed class SystemStatusService : IDisposable
 
     public bool IsForegroundFullscreen()
     {
+        if (Win32Native.SHQueryUserNotificationState(out var quns) == 0)
+        {
+            if (quns is Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN
+                or Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE)
+            {
+                return true;
+            }
+            if (quns == Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY)
+            {
+                IntPtr busyFg = Win32Native.GetForegroundWindow();
+                if (busyFg != IntPtr.Zero)
+                {
+                    Win32Native.GetWindowThreadProcessId(busyFg, out uint busyPid);
+                    if (busyPid != 0 && busyPid != _ownPid)
+                    {
+                        var busyCls = new StringBuilder(64);
+                        Win32Native.GetClassName(busyFg, busyCls, busyCls.Capacity);
+                        string bc = busyCls.ToString();
+                        if (bc is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
         IntPtr fg = Win32Native.GetForegroundWindow();
         if (fg == IntPtr.Zero) return false;
 
@@ -1518,7 +1844,8 @@ internal sealed class SystemStatusService : IDisposable
         }
         catch
         {
-            return "TR";
+            string code = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+            return string.IsNullOrWhiteSpace(code) ? "EN" : code.ToUpperInvariant();
         }
     }
 

@@ -21,10 +21,37 @@ internal sealed class AppBarManager : IDisposable
 {
     public const uint TopAppBarCallbackMessage = Win32Native.WM_USER + 0x102;
     public const uint BottomAppBarCallbackMessage = Win32Native.WM_USER + 0x101;
-    public const double TopBarDipHeight = 26.0;
-    public const double BottomBarDipHeight = 64.0;
+    public static double TopBarDipHeight { get; private set; } = 26.0;
+    public static double BottomBarDipHeight { get; private set; } = 64.0;
 
-    private readonly double _dipHeight;
+    public static string NormalizeSizePreset(string? size)
+    {
+        if (string.Equals(size, "small", StringComparison.OrdinalIgnoreCase)) return "small";
+        if (string.Equals(size, "large", StringComparison.OrdinalIgnoreCase)) return "large";
+        return "medium";
+    }
+
+    public static double ResolveTopBarDipHeight(string? size) => NormalizeSizePreset(size) switch
+    {
+        "small" => 24.0,
+        "large" => 32.0,
+        _ => 26.0,
+    };
+
+    public static double ResolveBottomBarDipHeight(string? size) => NormalizeSizePreset(size) switch
+    {
+        "small" => 54.0,
+        "large" => 76.0,
+        _ => 64.0,
+    };
+
+    public static void ApplySizePresets(string? topBarSize, string? dockSize)
+    {
+        TopBarDipHeight = ResolveTopBarDipHeight(topBarSize);
+        BottomBarDipHeight = ResolveBottomBarDipHeight(dockSize);
+    }
+
+    private double _dipHeight;
     private readonly uint _callbackMessage;
     private AppBarDockEdge _edge;
     private double? _customDipWidth;
@@ -45,6 +72,14 @@ internal sealed class AppBarManager : IDisposable
         _edge = edge;
         _callbackMessage = edge == AppBarDockEdge.Top ? TopAppBarCallbackMessage : BottomAppBarCallbackMessage;
         _dipHeight = customDipHeight ?? (edge == AppBarDockEdge.Top ? TopBarDipHeight : BottomBarDipHeight);
+    }
+
+    public void SetHeight(double dipHeight)
+    {
+        if (Math.Abs(_dipHeight - dipHeight) < 0.25) return;
+        _dipHeight = dipHeight;
+        _hasAppliedRect = false;
+        UpdatePosition(force: true);
     }
 
     public void SetCustomWidth(double? dipWidth)
@@ -136,7 +171,7 @@ internal sealed class AppBarManager : IDisposable
         var bounds = mon.Bounds;
         double scaleX = mon.DpiScaleX;
         double scaleY = mon.DpiScaleY;
-        int physicalHeight = Math.Max(26, (int)Math.Round(_dipHeight * scaleY));
+        int physicalHeight = Math.Max(20, (int)Math.Round(_dipHeight * scaleY));
 
         int physLeft = bounds.Left;
         int physRight = bounds.Right;

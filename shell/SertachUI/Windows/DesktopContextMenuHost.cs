@@ -1,11 +1,14 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using SertachUI.Models;
+using SertachUI.Native;
 using SertachUI.Services;
 using SertachUI.Widgets;
 using Brushes = System.Windows.Media.Brushes;
@@ -29,7 +32,10 @@ internal sealed class DesktopContextMenuHost : IDisposable
     private readonly ShellController _controller;
     private readonly Window _ownerWindow;
     private readonly List<Popup> _openPopups = new();
+    private readonly List<Win32Native.RECT> _popupScreenRects = new();
+    private readonly Win32Native.LowLevelMouseProc _mouseHookProc;
     private readonly DispatcherTimer _subOpenTimer;
+    private IntPtr _mouseHookHandle;
     private int _activeSessionId;
     private bool _isLight;
     private (int Depth, ShellMenuItemDto Item, FrameworkElement Anchor)? _pendingSub;
@@ -39,6 +45,7 @@ internal sealed class DesktopContextMenuHost : IDisposable
     {
         _controller = controller;
         _ownerWindow = ownerWindow;
+        _mouseHookProc = MouseHookCallback;
         _subOpenTimer = new DispatcherTimer(DispatcherPriority.Input, ownerWindow.Dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(110),
@@ -55,6 +62,75 @@ internal sealed class DesktopContextMenuHost : IDisposable
         };
     }
 
+    private void InstallMouseHook()
+    {
+        if (_mouseHookHandle != IntPtr.Zero) return;
+        IntPtr hMod = Win32Native.GetModuleHandle(null);
+        _mouseHookHandle = Win32Native.SetWindowsHookEx(Win32Native.WH_MOUSE_LL, _mouseHookProc, hMod, 0);
+    }
+
+    private void UninstallMouseHook()
+    {
+        if (_mouseHookHandle == IntPtr.Zero) return;
+        Win32Native.UnhookWindowsHookEx(_mouseHookHandle);
+        _mouseHookHandle = IntPtr.Zero;
+    }
+
+    private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && !_disposed && _openPopups.Count > 0)
+        {
+            uint msg = (uint)wParam.ToInt64();
+            if (msg is Win32Native.WM_LBUTTONDOWN or Win32Native.WM_RBUTTONDOWN or Win32Native.WM_MBUTTONDOWN)
+            {
+                var info = Marshal.PtrToStructure<Win32Native.MSLLHOOKSTRUCT>(lParam);
+                int px = info.pt.X;
+                int py = info.pt.Y;
+                bool insideAny = false;
+                for (int i = 0; i < _popupScreenRects.Count; i++)
+                {
+                    var r = _popupScreenRects[i];
+                    if (px >= r.Left && px <= r.Right && py >= r.Top && py <= r.Bottom)
+                    {
+                        insideAny = true;
+                        break;
+                    }
+                }
+                if (!insideAny)
+                {
+                    _ownerWindow.Dispatcher.BeginInvoke(Close);
+                }
+            }
+        }
+        return Win32Native.CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
+    }
+
+    private void RefreshPopupScreenRects()
+    {
+        _popupScreenRects.Clear();
+        for (int i = 0; i < _openPopups.Count; i++)
+        {
+            var popup = _openPopups[i];
+            if (!popup.IsOpen || popup.Child == null) continue;
+            if (PresentationSource.FromVisual(popup.Child) is HwndSource src && src.Handle != IntPtr.Zero)
+            {
+                if (Win32Native.GetWindowRect(src.Handle, out var rc))
+                {
+                    _popupScreenRects.Add(rc);
+                }
+            }
+        }
+    }
+
+    private void OnOwnerPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _openPopups.Count > 0)
+        {
+            e.Handled = true;
+            Close();
+        }
+    }
+
     public bool IsOpen => _openPopups.Count > 0;
 
     public void Show(ShellMenuSessionDto session, bool isLight)
@@ -69,11 +145,17 @@ internal sealed class DesktopContextMenuHost : IDisposable
         double screenX = _ownerWindow.Left + session.X;
         double screenY = _ownerWindow.Top + session.Y;
 
+        const double shadowPadX = 10;
+        const double shadowPadTop = 6;
+        const double shadowPadBot = 12;
+
+        double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
+        double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
         var popup = BuildPanelPopup(session.Items, session.Title, depth: 0, mon.DipLeft, mon.DipTop, mon.DipWidth, mon.DipHeight);
         popup.Placement = PlacementMode.AbsolutePoint;
-        popup.HorizontalOffset = Math.Clamp(screenX, mon.DipLeft + 10, Math.Max(mon.DipLeft + 10, mon.DipRight - 256));
-        popup.VerticalOffset = Math.Clamp(screenY, mon.DipTop + 10, Math.Max(mon.DipTop + 10, mon.DipBottom - 360));
-        popup.StaysOpen = false;
+        popup.HorizontalOffset = SnapDip(Math.Clamp(screenX - shadowPadX, mon.DipLeft + 10 - shadowPadX, Math.Max(mon.DipLeft + 10 - shadowPadX, mon.DipRight - 256 - shadowPadX)), sx);
+        popup.VerticalOffset = SnapDip(Math.Clamp(screenY - shadowPadTop, mon.DipTop + 10 - shadowPadTop, Math.Max(mon.DipTop + 10 - shadowPadTop, mon.DipBottom - 360 - shadowPadTop)), sy);
+        popup.StaysOpen = true;
         popup.Closed += (_, _) =>
         {
             if (_openPopups.Count > 0 && ReferenceEquals(_openPopups[0], popup))
@@ -83,21 +165,25 @@ internal sealed class DesktopContextMenuHost : IDisposable
         };
 
         _openPopups.Add(popup);
+        _ownerWindow.PreviewKeyDown += OnOwnerPreviewKeyDown;
         popup.IsOpen = true;
+        InstallMouseHook();
+        RefreshPopupScreenRects();
 
         // Re-clamp precisely once rendered size is known so tall folder menus never clip bottom edge
         popup.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             if (popup.Child is FrameworkElement fe && popup.IsOpen)
             {
-                double w = fe.ActualWidth;
-                double h = fe.ActualHeight;
+                double panelW = Math.Max(0, fe.ActualWidth - (shadowPadX * 2));
+                double panelH = Math.Max(0, fe.ActualHeight - (shadowPadTop + shadowPadBot));
                 double padTop = _controller.PinnedStore.Settings.InvertedLayout ? 62 : 12;
                 double padBot = _controller.PinnedStore.Settings.InvertedLayout ? 16 : 64;
-                double maxL = Math.Max(mon.DipLeft + 10, mon.DipRight - w - 12);
-                double maxT = Math.Max(mon.DipTop + padTop, mon.DipBottom - h - padBot);
-                popup.HorizontalOffset = Math.Clamp(screenX, mon.DipLeft + 12, maxL);
-                popup.VerticalOffset = Math.Clamp(screenY, mon.DipTop + padTop, maxT);
+                double maxL = Math.Max(mon.DipLeft + 10, mon.DipRight - panelW - 12);
+                double maxT = Math.Max(mon.DipTop + padTop, mon.DipBottom - panelH - padBot);
+                popup.HorizontalOffset = SnapDip(Math.Clamp(screenX, mon.DipLeft + 12, maxL) - shadowPadX, sx);
+                popup.VerticalOffset = SnapDip(Math.Clamp(screenY, mon.DipTop + padTop, maxT) - shadowPadTop, sy);
+                RefreshPopupScreenRects();
             }
         });
     }
@@ -106,6 +192,9 @@ internal sealed class DesktopContextMenuHost : IDisposable
     {
         _subOpenTimer.Stop();
         _pendingSub = null;
+        UninstallMouseHook();
+        _ownerWindow.PreviewKeyDown -= OnOwnerPreviewKeyDown;
+        _popupScreenRects.Clear();
         int sid = _activeSessionId;
         _activeSessionId = 0;
 
@@ -129,6 +218,7 @@ internal sealed class DesktopContextMenuHost : IDisposable
             _openPopups.RemoveAt(_openPopups.Count - 1);
             last.IsOpen = false;
         }
+        RefreshPopupScreenRects();
     }
 
     private void OpenSubmenuPanel(int parentDepth, ShellMenuItemDto item, FrameworkElement anchor)
@@ -143,6 +233,11 @@ internal sealed class DesktopContextMenuHost : IDisposable
             item.Children = children;
         }
 
+        if (children.Count == 0 || children.All(c => c.Kind == "separator" || c.Disabled))
+        {
+            return;
+        }
+
         var mon = MonitorService.GetTargetMonitor();
         var topLeft = anchor.PointToScreen(new Point(0, 0));
         double dipScaleX = mon.DpiScaleX;
@@ -151,27 +246,35 @@ internal sealed class DesktopContextMenuHost : IDisposable
         double anchorRight = anchorLeft + anchor.ActualWidth;
         double anchorTop = topLeft.Y / dipScaleY;
 
+        const double shadowPadX = 10;
+        const double shadowPadTop = 6;
+        const double shadowPadBot = 12;
+
         var subPopup = BuildPanelPopup(children, null, parentDepth + 1, mon.DipLeft, mon.DipTop, mon.DipWidth, mon.DipHeight);
         subPopup.Placement = PlacementMode.AbsolutePoint;
-        subPopup.HorizontalOffset = anchorRight - 2;
-        subPopup.VerticalOffset = anchorTop - 5;
+        subPopup.HorizontalOffset = SnapDip(anchorRight - 2 - shadowPadX, dipScaleX);
+        subPopup.VerticalOffset = SnapDip(anchorTop - 5 - shadowPadTop, dipScaleY);
         subPopup.StaysOpen = true;
         _openPopups.Add(subPopup);
         subPopup.IsOpen = true;
+        RefreshPopupScreenRects();
 
         subPopup.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             if (subPopup.Child is FrameworkElement fe && subPopup.IsOpen)
             {
-                double w = fe.ActualWidth;
-                double h = fe.ActualHeight;
+                double panelW = Math.Max(0, fe.ActualWidth - (shadowPadX * 2));
+                double panelH = Math.Max(0, fe.ActualHeight - (shadowPadTop + shadowPadBot));
                 double padTop = _controller.PinnedStore.Settings.InvertedLayout ? 62 : 12;
                 double padBot = _controller.PinnedStore.Settings.InvertedLayout ? 16 : 64;
-                bool fitsRight = anchorRight + w + 12 <= mon.DipRight;
-                subPopup.HorizontalOffset = fitsRight
+                bool fitsRight = anchorRight + panelW + 12 <= mon.DipRight;
+                double rawX = (fitsRight
                     ? anchorRight - 2
-                    : Math.Max(mon.DipLeft + 12, anchorLeft - w + 2);
-                subPopup.VerticalOffset = Math.Clamp(anchorTop - 5, mon.DipTop + padTop, Math.Max(mon.DipTop + padTop, mon.DipBottom - h - padBot));
+                    : Math.Max(mon.DipLeft + 12, anchorLeft - panelW + 2)) - shadowPadX;
+                double rawY = Math.Clamp(anchorTop - 5, mon.DipTop + padTop, Math.Max(mon.DipTop + padTop, mon.DipBottom - panelH - padBot)) - shadowPadTop;
+                subPopup.HorizontalOffset = SnapDip(rawX, dipScaleX);
+                subPopup.VerticalOffset = SnapDip(rawY, dipScaleY);
+                RefreshPopupScreenRects();
             }
         });
     }
@@ -310,7 +413,7 @@ internal sealed class DesktopContextMenuHost : IDisposable
                     bg: Brushes.Transparent,
                     hoverBg: item.Disabled ? Brushes.Transparent : (isDanger ? dangerHover : hoverBg),
                     radius: new CornerRadius(7),
-                    padding: new Thickness(8, 6, 8, 6));
+                    padding: new Thickness(8, 5, 8, 5));
                 btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 btn.Opacity = item.Disabled ? 0.42 : 1.0;
                 btn.Cursor = item.Disabled ? Cursors.Arrow : Cursors.Hand;
@@ -336,13 +439,34 @@ internal sealed class DesktopContextMenuHost : IDisposable
             }
         }
 
-        double maxH = Math.Max(180, monH - 96);
+        double padTop = _controller.PinnedStore.Settings.InvertedLayout ? 62 : 12;
+        double padBot = _controller.PinnedStore.Settings.InvertedLayout ? 16 : 64;
+        double maxH = Math.Max(180, monH - padTop - padBot - 20);
+        stack.Margin = new Thickness(0, 0, 2, 0);
         var scroller = new ScrollViewer
         {
             Content = stack,
             MaxHeight = maxH,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+
+        var shadowEffect = new DropShadowEffect
+        {
+            Color = Colors.Black,
+            BlurRadius = 22,
+            ShadowDepth = 6,
+            Opacity = _isLight ? 0.2 : 0.45,
+            RenderingBias = RenderingBias.Performance,
+        };
+        shadowEffect.Freeze();
+
+        var shadowLayer = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Background = bg,
+            IsHitTestVisible = false,
+            Effect = shadowEffect,
         };
 
         var panel = new Border
@@ -352,24 +476,32 @@ internal sealed class DesktopContextMenuHost : IDisposable
             BorderBrush = brd,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(6),
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true,
             Child = scroller,
-            Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 22,
-                ShadowDepth = 6,
-                Opacity = _isLight ? 0.2 : 0.45,
-                RenderingBias = RenderingBias.Performance,
-            },
         };
+        TextOptions.SetTextFormattingMode(panel, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(panel, TextRenderingMode.ClearType);
+
+        var root = new Grid
+        {
+            Margin = new Thickness(10, 6, 10, 12),
+            UseLayoutRounding = true,
+            SnapsToDevicePixels = true,
+        };
+        root.Children.Add(shadowLayer);
+        root.Children.Add(panel);
 
         return new Popup
         {
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
-            Child = panel,
+            Child = root,
         };
     }
+
+    private static double SnapDip(double value, double dpiScale) =>
+        dpiScale > 0 ? Math.Round(value * dpiScale) / dpiScale : Math.Round(value);
 
     private static bool IsDangerItem(ShellMenuItemDto item)
     {
@@ -403,6 +535,12 @@ internal sealed class DesktopContextMenuHost : IDisposable
         if (v.Contains("pin") || l.Contains("sabitle")) return "\uE718";
         if (l.Contains("paylaş") || l.Contains("share")) return "\uE72D";
         if (l.StartsWith("geri al") || l.StartsWith("undo")) return "\uE7A7";
+        if (l.Contains("dosya konumunu aç") || l.Contains("open file location")) return "\uE8B7";
+        if (l.Contains("yol olarak kopyala") || l.Contains("copy as path")) return "\uE8C8";
+        if (l.Contains("gönder") || l.Contains("send to")) return "\uE724";
+        if (l.Contains("defender")) return "\uE83D";
+        if (l.Contains("önceki sürümler") || l.Contains("previous versions")) return "\uE81C";
+        if (l.Contains("uyumluluk") || l.Contains("compatibility")) return "\uE90F";
         return null;
     }
 

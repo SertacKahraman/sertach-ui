@@ -15,8 +15,11 @@ internal sealed class AltTabHookService : IDisposable
     private IntPtr _hookHandle;
     private bool _altTabEnabled;
     private bool _winKeyEnabled;
+    private bool _winVEnabled;
+    private bool _screenshotMonitorEnabled;
     private bool _winKeyDown;
     private bool _winComboUsed;
+    private bool _swallowVKeyUp;
     private bool _disposed;
 
     public volatile bool IsSwitcherOpen;
@@ -25,11 +28,14 @@ internal sealed class AltTabHookService : IDisposable
     public event Action<bool>? TabPressed;
     public event Action? AltReleased;
     public event Action<int>? StepRequested;
+    public event Action<int>? RowStepRequested;
     public event Action? CloseSelectedRequested;
     public event Action? CommitRequested;
     public event Action? CancelRequested;
     public event Action<uint>? SearchTriggerRequested;
     public event Action? WinKeyPressed;
+    public event Action? WinVKeyPressed;
+    public event Action? ScreenshotHotkeyPressed;
 
     public AltTabHookService(Dispatcher dispatcher)
     {
@@ -65,9 +71,27 @@ internal sealed class AltTabHookService : IDisposable
         SyncHookRegistration();
     }
 
+    public void SetWinVEnabled(bool enabled)
+    {
+        if (_disposed) return;
+        _winVEnabled = enabled;
+        if (!enabled)
+        {
+            _swallowVKeyUp = false;
+        }
+        SyncHookRegistration();
+    }
+
+    public void SetScreenshotMonitorEnabled(bool enabled)
+    {
+        if (_disposed) return;
+        _screenshotMonitorEnabled = enabled;
+        SyncHookRegistration();
+    }
+
     private void SyncHookRegistration()
     {
-        if (_altTabEnabled || _winKeyEnabled) InstallHook();
+        if (_altTabEnabled || _winKeyEnabled || _winVEnabled || _screenshotMonitorEnabled) InstallHook();
         else UninstallHook();
     }
 
@@ -143,6 +167,21 @@ internal sealed class AltTabHookService : IDisposable
                 }
             }
 
+            if (_screenshotMonitorEnabled && !IsSwitcherOpen &&
+                (vk == Win32Native.VK_SNAPSHOT || (vk == Win32Native.VK_S && winDown && shiftDown && !altDown && !ctrlDown)))
+            {
+                _dispatcher.BeginInvoke(() => ScreenshotHotkeyPressed?.Invoke(), DispatcherPriority.Background);
+            }
+
+            if (_winVEnabled && !IsSwitcherOpen && vk == Win32Native.VK_V && winDown && !altDown && !ctrlDown && !shiftDown)
+            {
+                _winComboUsed = true;
+                _swallowVKeyUp = true;
+                Win32Native.SendKeyCombo(0xE8);
+                _dispatcher.BeginInvoke(() => WinVKeyPressed?.Invoke(), DispatcherPriority.Input);
+                return new IntPtr(1);
+            }
+
             if (_altTabEnabled && vk == Win32Native.VK_TAB && altDown && !ctrlDown && !winDown)
             {
                 IsSwitcherOpen = true;
@@ -169,6 +208,12 @@ internal sealed class AltTabHookService : IDisposable
                         case Win32Native.VK_RIGHT:
                             _dispatcher.BeginInvoke(() => StepRequested?.Invoke(1), DispatcherPriority.Input);
                             return new IntPtr(1);
+                        case Win32Native.VK_UP:
+                            _dispatcher.BeginInvoke(() => RowStepRequested?.Invoke(-1), DispatcherPriority.Input);
+                            return new IntPtr(1);
+                        case Win32Native.VK_DOWN:
+                            _dispatcher.BeginInvoke(() => RowStepRequested?.Invoke(1), DispatcherPriority.Input);
+                            return new IntPtr(1);
                         case Win32Native.VK_DELETE:
                             _dispatcher.BeginInvoke(() => CloseSelectedRequested?.Invoke(), DispatcherPriority.Input);
                             return new IntPtr(1);
@@ -189,6 +234,12 @@ internal sealed class AltTabHookService : IDisposable
         }
         else if (msg is Win32Native.WM_KEYUP or Win32Native.WM_SYSKEYUP)
         {
+            if (vk == Win32Native.VK_V && _swallowVKeyUp)
+            {
+                _swallowVKeyUp = false;
+                return new IntPtr(1);
+            }
+
             if (_winKeyEnabled && !IsSwitcherOpen && isWinVk)
             {
                 bool trigger = _winKeyDown && !_winComboUsed;
@@ -223,8 +274,11 @@ internal sealed class AltTabHookService : IDisposable
         _disposed = true;
         _altTabEnabled = false;
         _winKeyEnabled = false;
+        _winVEnabled = false;
+        _screenshotMonitorEnabled = false;
         _winKeyDown = false;
         _winComboUsed = false;
+        _swallowVKeyUp = false;
         IsSwitcherOpen = false;
         IsSearchMode = false;
         UninstallHook();

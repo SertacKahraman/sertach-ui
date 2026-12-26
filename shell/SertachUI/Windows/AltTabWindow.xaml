@@ -76,7 +76,9 @@
 
     <!-- Transparent outer margin leaves headroom for the subtle outer perimeter shadow -->
     <Grid x:Name="RootPadding" Margin="18,14,18,22">
-        <Grid x:Name="AltTabFrame" HorizontalAlignment="Center">
+        <Grid x:Name="AltTabFrame"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Bottom">
             <!-- EvenOdd cutout glass shell: punches crisp anti-aliased 13px rounded holes over live DWM thumbnails -->
             <Path x:Name="GlassBackdropPath"
                   IsHitTestVisible="False"
@@ -85,7 +87,8 @@
             <!-- Zero-shader crisp dual perimeter rim (outer subtle dark halo + inner crisp rim) -->
             <Border x:Name="OuterHaloBorder"
                     HorizontalAlignment="Center"
-                    CornerRadius="27"
+                    VerticalAlignment="Bottom"
+                    CornerRadius="25"
                     BorderThickness="1"
                     BorderBrush="#52000000"
                     Margin="-1"
@@ -94,40 +97,40 @@
 
             <Border x:Name="OuterRimBorder"
                     HorizontalAlignment="Center"
-                    CornerRadius="26"
+                    VerticalAlignment="Bottom"
+                    CornerRadius="24"
                     BorderThickness="1"
                     BorderBrush="#2CFFFFFF"
                     Background="Transparent"
                     IsHitTestVisible="False" />
 
             <!-- Foreground UI layer: overlaid badges, close buttons, metadata, gliding white ring, footer -->
-            <Grid Margin="16,16,16,14">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="208" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-
+            <Grid>
                 <ScrollViewer x:Name="CardsScrollViewer"
-                              Grid.Row="0"
-                              HorizontalScrollBarVisibility="Hidden"
-                              VerticalScrollBarVisibility="Disabled"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Bottom"
+                              Margin="0,0,0,50"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Hidden"
+                              HorizontalContentAlignment="Center"
+                              VerticalContentAlignment="Bottom"
                               Focusable="False"
                               ScrollChanged="CardsScrollViewer_ScrollChanged"
                               PreviewMouseWheel="CardsScrollViewer_PreviewMouseWheel">
-                    <Grid x:Name="CardsStage" Height="208" HorizontalAlignment="Center">
-                        <StackPanel x:Name="CardsPanel"
-                                    Orientation="Horizontal"
-                                    Height="208"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Top" />
+                    <Grid x:Name="CardsStage"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Bottom">
+                        <Canvas x:Name="CardsPanel"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top" />
 
                         <!-- Signature Oriel gliding selection frame -->
                         <Border x:Name="SelectionRing"
-                                Width="264"
+                                Width="276"
                                 Height="208"
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Top"
-                                CornerRadius="18"
+                                CornerRadius="16"
                                 BorderThickness="2"
                                 BorderBrush="#E8FFFFFF"
                                 Background="Transparent"
@@ -140,16 +143,15 @@
                 </ScrollViewer>
 
                 <TextBlock x:Name="EmptyStateText"
-                           Grid.Row="0"
                            Visibility="Collapsed"
                            Opacity="0"
                            IsHitTestVisible="False"
                            HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
+                           VerticalAlignment="Bottom"
                            FontFamily="Segoe UI Variable Text, Segoe UI"
                            FontSize="13.5"
                            Foreground="#88FFFFFF"
-                           Margin="0,0,0,2">
+                           Margin="0,0,0,152">
                     <TextBlock.RenderTransform>
                         <TranslateTransform x:Name="EmptyStateTranslate" X="0" Y="0" />
                     </TextBlock.RenderTransform>
@@ -157,10 +159,10 @@
 
                 <!-- Bottom inline filter & exact Oriel keycap footer -->
                 <Grid x:Name="FooterGrid"
-                      Grid.Row="1"
-                      Height="34"
-                      Margin="0,11,0,0"
-                      HorizontalAlignment="Center">
+                      Height="32"
+                      Margin="0,0,0,10"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Bottom">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

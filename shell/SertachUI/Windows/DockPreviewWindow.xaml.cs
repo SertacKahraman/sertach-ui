@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -12,6 +13,7 @@ using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
 using Point = System.Windows.Point;
+using Screen = System.Windows.Forms.Screen;
 
 namespace SertachUI.Windows;
 
@@ -31,6 +33,7 @@ public partial class DockPreviewWindow : Window
     }
 
     private readonly DispatcherTimer _leaveHideTimer;
+    private readonly DispatcherTimer _dragEscTimer;
     private readonly List<ThumbnailSlot> _slots = new();
     private IntPtr _hwnd;
     private bool _isDark = true;
@@ -39,6 +42,17 @@ public partial class DockPreviewWindow : Window
     private double _lastBarEdgeDipY;
     private string _activeAppName = string.Empty;
     private List<TrackedWindowInfo> _activeWindows = new();
+
+    // Drag-to-move window state
+    private bool _dragArmed;
+    private bool _isDraggingWindow;
+    private IntPtr _dragHwnd;
+    private Border? _dragCard;
+    private Win32Native.POINT _dragStartCursorPx;
+    private Win32Native.WINDOWPLACEMENT _dragOrigPlacement;
+    private bool _dragOrigHadPlacement;
+    private int _dragWinWidth;
+    private int _dragWinHeight;
 
     public event Action<IntPtr>? WindowActivateRequested;
     public event Action<IntPtr>? WindowCloseRequested;
@@ -51,9 +65,23 @@ public partial class DockPreviewWindow : Window
         _leaveHideTimer.Tick += (_, _) =>
         {
             _leaveHideTimer.Stop();
-            if (!IsMouseOver)
+            if (!IsMouseOver && !_isDraggingWindow)
             {
                 HideImmediate();
+            }
+        };
+
+        _dragEscTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
+        _dragEscTimer.Tick += (_, _) =>
+        {
+            if (!_isDraggingWindow)
+            {
+                _dragEscTimer.Stop();
+                return;
+            }
+            if ((Win32Native.GetAsyncKeyState(Win32Native.VK_ESCAPE) & 0x8000) != 0)
+            {
+                CancelPreviewWindowDrag(revert: true);
             }
         };
 
@@ -142,15 +170,21 @@ public partial class DockPreviewWindow : Window
 
     public void HideImmediate()
     {
+        if (_isDraggingWindow) CancelPreviewWindowDrag(revert: false);
+        _dragArmed = false;
+        _dragCard = null;
+        _dragHwnd = IntPtr.Zero;
         _leaveHideTimer.Stop();
         SpringMotion.CancelByOwner(this);
         UnregisterAllThumbnails();
         _activeWindows.Clear();
+        Opacity = 1.0;
         if (IsVisible) Hide();
     }
 
     internal bool IsKeepingDockOpen(Win32Native.POINT cursorScreenPx)
     {
+        if (_isDraggingWindow) return true;
         if (!IsVisible || _hwnd == IntPtr.Zero) return false;
         if (!Win32Native.GetWindowRect(_hwnd, out var rc)) return false;
 
@@ -357,6 +391,64 @@ public partial class DockPreviewWindow : Window
             cardBorder.Background = cardBgDefault;
             cardBorder.BorderBrush = cardBorderDefault;
         };
+        cardBorder.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            DependencyObject? cur = e.OriginalSource as DependencyObject;
+            while (cur != null && !ReferenceEquals(cur, cardBorder))
+            {
+                if (ReferenceEquals(cur, closeBtn)) return;
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+            if (Win32Native.GetCursorPos(out var pt))
+            {
+                _dragStartCursorPx = pt;
+                _dragArmed = true;
+                _dragHwnd = win.Hwnd;
+                _dragCard = cardBorder;
+            }
+        };
+        cardBorder.PreviewMouseMove += (_, e) =>
+        {
+            if (!_dragArmed && !_isDraggingWindow) return;
+            if (e.LeftButton != MouseButtonState.Pressed)
+            {
+                if (_isDraggingWindow) CommitPreviewWindowDrag();
+                else _dragArmed = false;
+                return;
+            }
+            if (!Win32Native.GetCursorPos(out var curPx)) return;
+
+            if (_dragArmed && !_isDraggingWindow)
+            {
+                int dx = Math.Abs(curPx.X - _dragStartCursorPx.X);
+                int dy = Math.Abs(curPx.Y - _dragStartCursorPx.Y);
+                if (dx < 8 && dy < 8) return;
+                BeginPreviewWindowDrag(_dragHwnd, cardBorder, curPx);
+                return;
+            }
+
+            if (_isDraggingWindow)
+            {
+                MoveDraggedWindowToCursor(curPx);
+            }
+        };
+        cardBorder.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (_isDraggingWindow)
+            {
+                e.Handled = true;
+                CommitPreviewWindowDrag();
+                return;
+            }
+            _dragArmed = false;
+        };
+        cardBorder.LostMouseCapture += (_, _) =>
+        {
+            if (_isDraggingWindow)
+            {
+                CommitPreviewWindowDrag();
+            }
+        };
         cardBorder.MouseLeftButtonUp += (_, e) =>
         {
             if (e.Handled) return;
@@ -366,6 +458,110 @@ public partial class DockPreviewWindow : Window
         };
 
         return (cardBorder, previewSlot);
+    }
+
+    private void BeginPreviewWindowDrag(IntPtr hwnd, Border card, Win32Native.POINT curPx)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Native.IsWindow(hwnd))
+        {
+            _dragArmed = false;
+            return;
+        }
+
+        _dragOrigPlacement = new Win32Native.WINDOWPLACEMENT
+        {
+            length = Marshal.SizeOf<Win32Native.WINDOWPLACEMENT>(),
+        };
+        _dragOrigHadPlacement = Win32Native.GetWindowPlacement(hwnd, ref _dragOrigPlacement);
+
+        int w = 960;
+        int h = 640;
+        if (_dragOrigHadPlacement)
+        {
+            w = _dragOrigPlacement.rcNormalPosition.Right - _dragOrigPlacement.rcNormalPosition.Left;
+            h = _dragOrigPlacement.rcNormalPosition.Bottom - _dragOrigPlacement.rcNormalPosition.Top;
+        }
+        else if (Win32Native.GetWindowRect(hwnd, out var rc))
+        {
+            w = rc.Right - rc.Left;
+            h = rc.Bottom - rc.Top;
+        }
+        _dragWinWidth = Math.Max(320, w);
+        _dragWinHeight = Math.Max(240, h);
+
+        if (Win32Native.IsIconic(hwnd) || Win32Native.IsZoomed(hwnd))
+        {
+            Win32Native.ShowWindow(hwnd, Win32Native.SW_RESTORE);
+        }
+
+        _isDraggingWindow = true;
+        _dragArmed = false;
+        _dragHwnd = hwnd;
+        _dragCard = card;
+        _leaveHideTimer.Stop();
+        Opacity = 0.30;
+        card.CaptureMouse();
+        _dragEscTimer.Start();
+        MoveDraggedWindowToCursor(curPx);
+    }
+
+    private void MoveDraggedWindowToCursor(Win32Native.POINT curPx)
+    {
+        if (_dragHwnd == IntPtr.Zero || !Win32Native.IsWindow(_dragHwnd)) return;
+        var wa = Screen.FromPoint(new System.Drawing.Point(curPx.X, curPx.Y)).WorkingArea;
+        int w = Math.Min(_dragWinWidth, wa.Width);
+        int h = Math.Min(_dragWinHeight, wa.Height);
+        int x = Math.Clamp(curPx.X - w / 2, wa.Left, Math.Max(wa.Left, wa.Right - w));
+        int y = Math.Clamp(curPx.Y - 18, wa.Top, Math.Max(wa.Top, wa.Bottom - h));
+        Win32Native.SetWindowPos(
+            _dragHwnd,
+            IntPtr.Zero,
+            x,
+            y,
+            w,
+            h,
+            Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE | Win32Native.SWP_SHOWWINDOW);
+    }
+
+    private void CommitPreviewWindowDrag()
+    {
+        IntPtr movedHwnd = _dragHwnd;
+        Border? card = _dragCard;
+        _isDraggingWindow = false;
+        _dragArmed = false;
+        _dragHwnd = IntPtr.Zero;
+        _dragCard = null;
+        _dragEscTimer.Stop();
+        Opacity = 1.0;
+        if (card is { IsMouseCaptured: true }) card.ReleaseMouseCapture();
+
+        HideImmediate();
+        if (movedHwnd != IntPtr.Zero && Win32Native.IsWindow(movedHwnd))
+        {
+            WindowActivateRequested?.Invoke(movedHwnd);
+        }
+    }
+
+    private void CancelPreviewWindowDrag(bool revert)
+    {
+        IntPtr hwnd = _dragHwnd;
+        Border? card = _dragCard;
+        var saved = _dragOrigPlacement;
+        bool hadPlacement = _dragOrigHadPlacement;
+
+        _isDraggingWindow = false;
+        _dragArmed = false;
+        _dragHwnd = IntPtr.Zero;
+        _dragCard = null;
+        _dragOrigHadPlacement = false;
+        _dragEscTimer.Stop();
+        Opacity = 1.0;
+        if (card is { IsMouseCaptured: true }) card.ReleaseMouseCapture();
+
+        if (revert && hadPlacement && hwnd != IntPtr.Zero && Win32Native.IsWindow(hwnd))
+        {
+            Win32Native.SetWindowPlacement(hwnd, ref saved);
+        }
     }
 
     private void RegisterAndPositionThumbnails()

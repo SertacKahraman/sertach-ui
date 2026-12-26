@@ -38,6 +38,7 @@ public partial class NativeTopBarWindow : Window
     private bool _isRightDarkBg = true;
     private bool _dndStateInitialized;
     private bool _lastDndState;
+    private string _appliedSizePreset = string.Empty;
 
     internal NativeTopBarWindow(ShellController controller, Action requestShutdown)
     {
@@ -117,6 +118,12 @@ public partial class NativeTopBarWindow : Window
         RefreshUi();
     }
 
+    public void ApplySizeHeight(double dipHeight)
+    {
+        _appBarManager.SetHeight(dipHeight);
+        RefreshUi();
+    }
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -154,7 +161,12 @@ public partial class NativeTopBarWindow : Window
             () =>
             {
                 _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Top);
+                if (HwndSource.FromHwnd(_hwnd)?.CompositionTarget is { } ct)
+                {
+                    ct.BackgroundColor = Colors.Transparent;
+                }
                 RefreshUi();
+                InvalidateVisual();
             },
             () => _appBarManager.UpdatePosition(force: true),
             hide => _appBarManager.SetFullscreenAutoHide(hide, restoreVisible: true),
@@ -164,7 +176,8 @@ public partial class NativeTopBarWindow : Window
             widthDip => _appBarManager.SetCustomWidth(widthDip),
             () => _appBarManager.CurrentPhysicalBounds,
             GetAnchorEdgeDip,
-            GetWindowLeftDip);
+            GetWindowLeftDip,
+            ApplySizeHeight);
     }
 
     private void OnControllerStateChanged()
@@ -173,11 +186,71 @@ public partial class NativeTopBarWindow : Window
         Dispatcher.BeginInvoke(RefreshUi);
     }
 
+    private void ApplySizeVisuals(string? size)
+    {
+        string normalized = AppBarManager.NormalizeSizePreset(size);
+        if (string.Equals(normalized, _appliedSizePreset, StringComparison.Ordinal)) return;
+        _appliedSizePreset = normalized;
+
+        double padX, btnH, logoBtnW, logoSize, narrowBtnW, iconBtnW;
+        double chevFont, shotFont, volFont, netFont, searchFont, clockFont, dndSize, boltW, boltH, vecScale;
+
+        switch (normalized)
+        {
+            case "small":
+                padX = 9; btnH = 19; logoBtnW = 22; logoSize = 14; narrowBtnW = 21; iconBtnW = 23;
+                chevFont = 9.8; shotFont = 11.5; volFont = 12; netFont = 12; searchFont = 11.2;
+                clockFont = 11; dndSize = 9.5; boltW = 7.4; boltH = 9.5; vecScale = 0.92;
+                break;
+            case "large":
+                padX = 12; btnH = 25; logoBtnW = 28; logoSize = 17; narrowBtnW = 26; iconBtnW = 29;
+                chevFont = 12; shotFont = 14; volFont = 14.5; netFont = 14.5; searchFont = 13.5;
+                clockFont = 13; dndSize = 12.0; boltW = 9.2; boltH = 12.0; vecScale = 1.12;
+                break;
+            default:
+                padX = 10; btnH = 20; logoBtnW = 24; logoSize = 15; narrowBtnW = 23; iconBtnW = 25;
+                chevFont = 10.5; shotFont = 12.5; volFont = 13; netFont = 13; searchFont = 12;
+                clockFont = 12; dndSize = 10.5; boltW = 8.0; boltH = 10.5; vecScale = 1.0;
+                break;
+        }
+
+        RootSurface.Padding = new Thickness(padX, 0, padX, 0);
+        LogoBtn.Width = logoBtnW; LogoBtn.Height = btnH;
+        LogoImage.Width = logoSize; LogoImage.Height = logoSize;
+        TrayBtn.Width = narrowBtnW; TrayBtn.Height = btnH;
+        WidgetsBtn.Width = narrowBtnW; WidgetsBtn.Height = btnH;
+        ScreenshotBtn.Width = iconBtnW; ScreenshotBtn.Height = btnH;
+        VolumeBtn.Width = iconBtnW; VolumeBtn.Height = btnH;
+        BatteryBtn.Height = btnH;
+        NetworkBtn.Width = iconBtnW; NetworkBtn.Height = btnH;
+        SearchBtn.Width = iconBtnW; SearchBtn.Height = btnH;
+        ControlCenterBtn.Width = iconBtnW; ControlCenterBtn.Height = btnH;
+        ClockBtn.Height = btnH;
+
+        TrayChevron.FontSize = chevFont;
+        ScreenshotGlyph.FontSize = shotFont;
+        VolumeGlyph.FontSize = volFont;
+        NetworkFallbackGlyph.FontSize = netFont;
+        WifiBaseGlyph.FontSize = netFont;
+        WifiActiveGlyph.FontSize = netFont;
+        SearchGlyph.FontSize = searchFont;
+        ClockText.FontSize = clockFont;
+        DndIndicatorGlyph.Width = dndSize;
+        DndIndicatorGlyph.Height = dndSize;
+        BatteryBolt.Width = boltW;
+        BatteryBolt.Height = boltH;
+
+        WidgetsIconScale.ScaleX = vecScale; WidgetsIconScale.ScaleY = vecScale;
+        BatteryIconScale.ScaleX = vecScale; BatteryIconScale.ScaleY = vecScale;
+        ControlCenterIconScale.ScaleX = vecScale; ControlCenterIconScale.ScaleY = vecScale;
+    }
+
     private void RefreshUi()
     {
         if (_disposed) return;
 
         var settings = _controller.PinnedStore.Settings;
+        ApplySizeVisuals(settings.TopBarSize);
         var sys = _controller.LastSystemStatus;
         string theme = settings.Theme ?? "adaptive";
         bool inverted = settings.InvertedLayout;
@@ -223,7 +296,30 @@ public partial class NativeTopBarWindow : Window
         }
         else
         {
-            RootSurface.Background = Brushes.Transparent;
+            var topLum = _controller.TopLuminance.Current;
+            bool needDarkFade = (_isLeftDarkBg || _isRightDarkBg)
+                && (topLum.LeftBusyBackdrop
+                    || topLum.RightBusyBackdrop
+                    || (_isLeftDarkBg && topLum.LeftMeanLum > 0.24)
+                    || (_isRightDarkBg && topLum.RightMeanLum > 0.24));
+
+            if (needDarkFade)
+            {
+                var fade = new LinearGradientBrush
+                {
+                    StartPoint = new Point(0, inverted ? 1 : 0),
+                    EndPoint = new Point(0, inverted ? 0 : 1),
+                };
+                fade.GradientStops.Add(new GradientStop(Color.FromArgb(92, 6, 8, 14), 0.0));
+                fade.GradientStops.Add(new GradientStop(Color.FromArgb(36, 6, 8, 14), 0.65));
+                fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 6, 8, 14), 1.0));
+                fade.Freeze();
+                RootSurface.Background = fade;
+            }
+            else
+            {
+                RootSurface.Background = Brushes.Transparent;
+            }
             RootSurface.BorderThickness = new Thickness(0);
         }
 
@@ -236,10 +332,10 @@ public partial class NativeTopBarWindow : Window
         // Left logo
         LogoBtn.Foreground = leftFg;
         LogoImage.Source = _isLeftDarkBg ? _logoWhite : _logoBlack;
-        LeftZonePanel.Effect = isFloatingTransparent ? CreateContrastShadow(_isLeftDarkBg) : null;
+        LeftZonePanel.Effect = isFloatingTransparent ? GetContrastShadow(_isLeftDarkBg) : null;
 
         // Right zone foreground & shadow
-        RightZonePanel.Effect = isFloatingTransparent ? CreateContrastShadow(_isRightDarkBg) : null;
+        RightZonePanel.Effect = isFloatingTransparent ? GetContrastShadow(_isRightDarkBg) : null;
         TrayBtn.Foreground = rightFg;
         TrayChevron.Foreground = rightFg;
         TrayChevronRotate.Angle = inverted ? 180 : 0;
@@ -252,7 +348,7 @@ public partial class NativeTopBarWindow : Window
         ControlCenterBtn.Foreground = rightFg;
         ClockBtn.Foreground = rightFg;
         bool dndOn = _controller.Notifications.DoNotDisturb;
-        DndIndicatorGlyph.Foreground = new SolidColorBrush(_isRightDarkBg ? Color.FromRgb(165, 180, 252) : Color.FromRgb(79, 70, 229));
+        DndIndicatorPath.Fill = new SolidColorBrush(_isRightDarkBg ? Color.FromRgb(165, 180, 252) : Color.FromRgb(79, 70, 229));
         if (!_dndStateInitialized)
         {
             _dndStateInitialized = true;
@@ -314,6 +410,7 @@ public partial class NativeTopBarWindow : Window
                 : sys.BatteryCharging
                     ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
                     : new SolidColorBrush(_isRightDarkBg ? Colors.White : Color.FromRgb(15, 23, 42));
+            BatteryBoltPath.Fill = new SolidColorBrush(_isRightDarkBg ? Color.FromRgb(52, 211, 153) : Color.FromRgb(5, 150, 105));
             BatteryBolt.Visibility = sys.BatteryCharging ? Visibility.Visible : Visibility.Collapsed;
         }
         else
@@ -325,7 +422,7 @@ public partial class NativeTopBarWindow : Window
         string netType = sys.NetworkType ?? (sys.WifiConnected ? "wifi" : "none");
         if (netType == "ethernet")
         {
-            WifiSvgCanvas.Visibility = Visibility.Collapsed;
+            WifiGlyphHost.Visibility = Visibility.Collapsed;
             NetworkFallbackGlyph.Visibility = Visibility.Visible;
             NetworkFallbackGlyph.Opacity = 1.0;
             NetworkFallbackGlyph.Text = "\uE839";
@@ -333,15 +430,18 @@ public partial class NativeTopBarWindow : Window
         else if (netType == "wifi" && sys.WifiConnected)
         {
             NetworkFallbackGlyph.Visibility = Visibility.Collapsed;
-            WifiSvgCanvas.Visibility = Visibility.Visible;
-            int strength = sys.WifiStrength;
-            WifiArcOuter.Opacity = strength >= 3 ? 1.0 : 0.24;
-            WifiArcMid.Opacity = strength >= 2 ? 1.0 : 0.24;
-            WifiArcInner.Opacity = strength >= 1 ? 1.0 : 0.24;
+            WifiGlyphHost.Visibility = Visibility.Visible;
+            WifiActiveGlyph.Text = sys.WifiStrength switch
+            {
+                >= 3 => "\uE701",
+                2 => "\uE874",
+                1 => "\uE873",
+                _ => "\uE872",
+            };
         }
         else
         {
-            WifiSvgCanvas.Visibility = Visibility.Collapsed;
+            WifiGlyphHost.Visibility = Visibility.Collapsed;
             NetworkFallbackGlyph.Visibility = Visibility.Visible;
             NetworkFallbackGlyph.Opacity = 0.78;
             NetworkFallbackGlyph.Text = "\uEB5E";
@@ -350,14 +450,25 @@ public partial class NativeTopBarWindow : Window
         UpdateClockText();
     }
 
-    private static DropShadowEffect CreateContrastShadow(bool darkBackdrop) => new()
+    private static readonly DropShadowEffect DarkBackdropShadow = CreateFrozenShadow(Colors.Black, 0.85, 5.0, 1.0);
+    private static readonly DropShadowEffect LightBackdropShadow = CreateFrozenShadow(Colors.White, 0.90, 5.0, 0.0);
+
+    private static DropShadowEffect CreateFrozenShadow(Color color, double opacity, double blurRadius, double shadowDepth)
     {
-        Color = darkBackdrop ? Colors.Black : Colors.White,
-        Opacity = darkBackdrop ? 0.70 : 0.75,
-        BlurRadius = 3.5,
-        ShadowDepth = 1,
-        Direction = 270,
-    };
+        var fx = new DropShadowEffect
+        {
+            Color = color,
+            Opacity = opacity,
+            BlurRadius = blurRadius,
+            ShadowDepth = shadowDepth,
+            Direction = 270,
+        };
+        fx.Freeze();
+        return fx;
+    }
+
+    private static DropShadowEffect GetContrastShadow(bool darkBackdrop) =>
+        darkBackdrop ? DarkBackdropShadow : LightBackdropShadow;
 
     private void UpdateClockText()
     {

@@ -487,7 +487,7 @@ internal sealed class MediaSessionService : IDisposable
                                 return;
                             }
 
-                            if (_hdArtworkCache.Count >= 48)
+                            if (_hdArtworkCache.Count >= 8)
                             {
                                 string oldestKey = _hdArtworkCache.Keys.First();
                                 _hdArtworkCache.Remove(oldestKey);
@@ -635,8 +635,8 @@ internal sealed class MediaSessionService : IDisposable
         Rectangle cropRect = trimRect ?? new Rectangle(0, 0, srcBmp.Width, srcBmp.Height);
         bool isLowRes = Math.Min(cropRect.Width, cropRect.Height) < 320;
 
-        int maxEdge = preserveTransparency ? 128 : 960;
-        const int UpscaleTargetLongEdge = 640;
+        int maxEdge = preserveTransparency ? 96 : 384;
+        const int UpscaleTargetLongEdge = 384;
         int outW = cropRect.Width;
         int outH = cropRect.Height;
         bool didUpscale = false;

@@ -48,22 +48,32 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
             _ramHist.Add(initial.RamPercent);
         }
 
-        var root = new Grid { Margin = new Thickness(12) };
+        var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var bays = new Grid();
+        var bays = new Grid { Margin = new Thickness(14, 12, 14, 8) };
         bays.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bays.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        bays.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(21) });
         bays.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var (cpuBay, cpuVal, cpuLine, cpuArea) = CreateSparkBay("CPU", "#F8FAFC");
-        var (ramBay, ramVal, ramLine, ramArea) = CreateSparkBay("RAM", "#CBD5E1");
+        var (cpuBay, cpuVal, cpuLine, cpuArea) = CreateSparkBay("CPU", "#38BDF8");
+        var (ramBay, ramVal, ramLine, ramArea) = CreateSparkBay("RAM", "#34D399");
         _cpuVal = cpuVal; _cpuLine = cpuLine; _cpuArea = cpuArea;
         _ramVal = ramVal; _ramLine = ramLine; _ramArea = ramArea;
+        var divider = new Border
+        {
+            Width = 1,
+            Background = SolidAlpha(18, 255, 255, 255),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 2),
+            IsHitTestVisible = false,
+        };
         Grid.SetColumn(cpuBay, 0);
+        Grid.SetColumn(divider, 1);
         Grid.SetColumn(ramBay, 2);
         bays.Children.Add(cpuBay);
+        bays.Children.Add(divider);
         bays.Children.Add(ramBay);
         Grid.SetRow(bays, 0);
         root.Children.Add(bays);
@@ -83,7 +93,7 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
             Child = new Grid { Children = { _powerFill } },
         };
         _powerFill.HorizontalAlignment = HorizontalAlignment.Left;
-        _powerPct = new TextBlock { FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(230, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center };
+        _powerPct = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(230, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
         _powerLabel = new TextBlock { FontFamily = UiFont, FontSize = 10.2, Foreground = SolidAlpha(115, 255, 255, 255), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         leftPower.Children.Add(batShell);
         leftPower.Children.Add(_powerPct);
@@ -92,7 +102,7 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
         var rightNet = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         _wifiIcon = new TextBlock { FontFamily = FluentIconFont, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
         _wifiName = new TextBlock { FontFamily = UiFont, FontSize = 10.8, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(200, 255, 255, 255), MaxWidth = 112, TextTrimming = TextTrimming.CharacterEllipsis };
-        _wifiPct = new TextBlock { FontFamily = UiFont, FontSize = 9.8, Foreground = SolidAlpha(115, 255, 255, 255), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        _wifiPct = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 9.8, Foreground = SolidAlpha(115, 255, 255, 255), Margin = new Thickness(5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         rightNet.Children.Add(_wifiIcon);
         rightNet.Children.Add(_wifiName);
         rightNet.Children.Add(_wifiPct);
@@ -102,12 +112,9 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
 
         var strip = new Border
         {
-            CornerRadius = new CornerRadius(12),
-            Background = Solid("#1A1C22"),
             BorderBrush = SolidAlpha(16, 255, 255, 255),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 6, 12, 6),
-            Margin = new Thickness(0, 10, 0, 0),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(14, 8, 14, 10),
             Child = stripGrid,
         };
         Grid.SetRow(strip, 1);
@@ -119,45 +126,36 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
         OnSystemUpdated(initial);
     }
 
-    private static (Border Bay, TextBlock Val, Polyline Line, Polygon Area) CreateSparkBay(string title, string hex)
+    private static (Grid Bay, TextBlock Val, Polyline Line, Polygon Area) CreateSparkBay(string title, string hex)
     {
-        var g = new Grid { Margin = new Thickness(10, 8, 10, 8) };
+        var g = new Grid();
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var head = new Grid();
-        head.Children.Add(new TextBlock { Text = title, FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(142, 255, 255, 255), VerticalAlignment = VerticalAlignment.Bottom });
-        var val = new TextBlock { FontFamily = DisplayFont, FontSize = 17.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Right };
+        head.Children.Add(new TextBlock { Text = title, FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(140, 255, 255, 255), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 2) });
+        var val = EnableTabularNums(new TextBlock { FontFamily = DisplayFont, FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom });
         head.Children.Add(val);
         Grid.SetRow(head, 0);
         g.Children.Add(head);
 
-        var cv = new Canvas { Width = 128, Height = 50, ClipToBounds = true };
-        cv.Children.Add(new Line { X1 = 0, Y1 = 17, X2 = 128, Y2 = 17, Stroke = SolidAlpha(16, 255, 255, 255), StrokeThickness = 0.8, StrokeDashArray = new DoubleCollection { 2, 3 } });
-        cv.Children.Add(new Line { X1 = 0, Y1 = 35, X2 = 128, Y2 = 35, Stroke = SolidAlpha(16, 255, 255, 255), StrokeThickness = 0.8, StrokeDashArray = new DoubleCollection { 2, 3 } });
+        var cv = new Canvas { Width = 128, Height = 54, ClipToBounds = true };
+        cv.Children.Add(new Line { X1 = 0, Y1 = 18, X2 = 128, Y2 = 18, Stroke = SolidAlpha(14, 255, 255, 255), StrokeThickness = 0.8, StrokeDashArray = new DoubleCollection { 2, 3 } });
+        cv.Children.Add(new Line { X1 = 0, Y1 = 36, X2 = 128, Y2 = 36, Stroke = SolidAlpha(14, 255, 255, 255), StrokeThickness = 0.8, StrokeDashArray = new DoubleCollection { 2, 3 } });
 
+        var baseCol = Hex(hex);
         var area = new Polygon
         {
-            Fill = title == "RAM"
-                ? MakeAngleGradientColors(180, (0, Color.FromArgb(82, 203, 213, 225)), (1, Color.FromArgb(5, 203, 213, 225)))
-                : MakeAngleGradientColors(180, (0, Color.FromArgb(88, 248, 250, 252)), (1, Color.FromArgb(5, 248, 250, 252))),
+            Fill = MakeAngleGradientColors(180, (0, Color.FromArgb(68, baseCol.R, baseCol.G, baseCol.B)), (1, Color.FromArgb(4, baseCol.R, baseCol.G, baseCol.B))),
         };
         var line = new Polyline { Stroke = Solid(hex), StrokeThickness = 1.9, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
         cv.Children.Add(area);
         cv.Children.Add(line);
-        var vb = new Viewbox { Stretch = Stretch.Fill, Child = cv, Margin = new Thickness(0, 6, 0, 0) };
+        var vb = new Viewbox { Stretch = Stretch.Fill, Child = cv, Margin = new Thickness(0, 8, 0, 0) };
         Grid.SetRow(vb, 1);
         g.Children.Add(vb);
 
-        var bay = new Border
-        {
-            CornerRadius = new CornerRadius(14),
-            Background = Solid("#1A1C22"),
-            BorderBrush = SolidAlpha(16, 255, 255, 255),
-            BorderThickness = new Thickness(1),
-            Child = g,
-        };
-        return (bay, val, line, area);
+        return (g, val, line, area);
     }
 
     public override void OnSystemUpdated(SystemStatusDto sys)
@@ -184,9 +182,13 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
         _cpuVal.Text = $"{Math.Clamp(sys.CpuPercent, 0, 100)}%";
         _ramVal.Text = $"{Math.Clamp(sys.RamPercent, 0, 100)}%";
 
-        Color cpuCol = sys.CpuPercent >= 90 ? Hex("#FF453A") : sys.CpuPercent >= 75 ? Hex("#FF9F0A") : Hex("#F8FAFC");
+        Color cpuCol = sys.CpuPercent >= 90 ? Hex("#FF453A") : sys.CpuPercent >= 75 ? Hex("#FF9F0A") : Hex("#38BDF8");
         _cpuLine.Stroke = Freeze(new SolidColorBrush(cpuCol));
-        _cpuArea.Fill = MakeAngleGradientColors(180, (0, Color.FromArgb(88, cpuCol.R, cpuCol.G, cpuCol.B)), (1, Color.FromArgb(5, cpuCol.R, cpuCol.G, cpuCol.B)));
+        _cpuArea.Fill = MakeAngleGradientColors(180, (0, Color.FromArgb(68, cpuCol.R, cpuCol.G, cpuCol.B)), (1, Color.FromArgb(4, cpuCol.R, cpuCol.G, cpuCol.B)));
+
+        Color ramCol = sys.RamPercent >= 85 ? Hex("#FF9F0A") : Hex("#34D399");
+        _ramLine.Stroke = Freeze(new SolidColorBrush(ramCol));
+        _ramArea.Fill = MakeAngleGradientColors(180, (0, Color.FromArgb(62, ramCol.R, ramCol.G, ramCol.B)), (1, Color.FromArgb(4, ramCol.R, ramCol.G, ramCol.B)));
 
         UpdateSpark(_cpuHist, _cpuLine, _cpuArea);
         UpdateSpark(_ramHist, _ramLine, _ramArea);
@@ -208,7 +210,7 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
 
     private static void UpdateSpark(List<int> samples, Polyline line, Polygon area)
     {
-        const double w = 128, h = 50, padTop = 5, padBot = 3;
+        const double w = 128, h = 54, padTop = 5, padBot = 3;
         double usableH = h - padTop - padBot;
         var lp = new PointCollection(samples.Count);
         var ap = new PointCollection(samples.Count + 2);
@@ -254,9 +256,9 @@ internal sealed class BatteryPowerWidgetView : BaseWidgetView
         root.Children.Add(head);
 
         var ringHost = new Grid { Width = 84, Height = 84, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var track = new Ellipse { Width = 74, Height = 74, Stroke = SolidAlpha(72, 0, 0, 0), StrokeThickness = 6.5 };
+        var track = new Ellipse { Width = 74.5, Height = 74.5, Stroke = SolidAlpha(72, 0, 0, 0), StrokeThickness = 6.5 };
         _arc = new Path { Stroke = Brushes.White, StrokeThickness = 6.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Width = 84, Height = 84 };
-        _pctText = new TextBlock { FontFamily = DisplayFont, FontSize = 20, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _pctText = EnableTabularNums(new TextBlock { FontFamily = DisplayFont, FontSize = 21, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         ringHost.Children.Add(track);
         ringHost.Children.Add(_arc);
         ringHost.Children.Add(_pctText);
@@ -277,15 +279,18 @@ internal sealed class BatteryPowerWidgetView : BaseWidgetView
     {
         int pct = Math.Clamp(sys.HasBattery ? sys.BatteryPercent : sys.Muted ? 0 : sys.Volume, 0, 100);
         bool isLow = sys.HasBattery && !sys.BatteryCharging && pct <= 20;
+        bool isWarn = sys.HasBattery && !sys.BatteryCharging && pct is > 20 and <= 30;
         _card.Background = isLow
             ? MakeAngleGradient(150, (0, "#DC2626"), (1, "#7F1D1D"))
-            : MakeAngleGradient(150, (0, "#16A34A"), (1, "#14532D"));
+            : isWarn
+                ? MakeAngleGradient(150, (0, "#D97706"), (1, "#78350F"))
+                : MakeAngleGradient(150, (0, "#16A34A"), (1, "#14532D"));
         _title.Text = Loc.T(sys.HasBattery ? "system.battery" : "system.volume");
         _bolt.Visibility = sys.HasBattery && sys.BatteryCharging ? Visibility.Visible : Visibility.Collapsed;
         _pctText.Text = $"{pct}%";
         _foot.Text = sys.HasBattery
             ? (string.IsNullOrWhiteSpace(sys.BatteryRemainingText) ? Loc.T("system.battery") : sys.BatteryRemainingText)
-            : (sys.Muted ? Loc.T("system.muted") : $"{Loc.T("system.volume")} {pct}%");
+            : (sys.Muted ? Loc.T("system.muted") : Loc.T("system.desktopPower"));
 
         _arc.Data = BuildArcGeometry(42, 42, 34, pct / 100.0);
     }
@@ -314,37 +319,39 @@ internal sealed class NetworkSpeedWidgetView : BaseWidgetView
     private readonly TextBlock _downUnit;
     private readonly TextBlock _upNum;
     private readonly TextBlock _upUnit;
-    private readonly TextBlock _foot;
+    private SystemStatusDto _lastSys;
 
     public NetworkSpeedWidgetView(SystemStatusDto initial)
     {
-        var root = new Grid { Margin = new Thickness(14) };
+        _lastSys = initial;
+        var root = new Grid { Margin = new Thickness(15, 14, 15, 14) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var head = new StackPanel { Orientation = Orientation.Horizontal };
-        _wifiIcon = new TextBlock { FontFamily = FluentIconFont, FontSize = 12, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        _ssid = new TextBlock { FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Solid("#A7F3D0"), MaxWidth = 108, TextTrimming = TextTrimming.CharacterEllipsis };
+        _wifiIcon = new TextBlock { FontFamily = FluentIconFont, FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        _ssid = new TextBlock { FontFamily = UiFont, FontSize = 11.2, FontWeight = FontWeights.SemiBold, Foreground = Solid("#A7F3D0"), MaxWidth = 108, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
         head.Children.Add(_wifiIcon);
         head.Children.Add(_ssid);
         Grid.SetRow(head, 0);
         root.Children.Add(head);
 
-        var rows = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var (dBox, dNum, dUnit) = BuildRow("\uE896", "#34D399", "#A7F3D0");
-        var (uBox, uNum, uUnit) = BuildRow("\uE898", "#FCD34D", "#FDE68A");
+        var rows = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+        var (dBox, dNum, dUnit) = BuildRow("\uE896", "#34D399", "#A7F3D0", 22);
+        var (uBox, uNum, uUnit) = BuildRow("\uE898", "#FCD34D", "#FDE68A", 18);
         _downNum = dNum; _downUnit = dUnit;
         _upNum = uNum; _upUnit = uUnit;
-        uBox.Margin = new Thickness(0, 8, 0, 0);
+        var div = new Border
+        {
+            Height = 1,
+            Background = SolidAlpha(28, 167, 243, 208),
+            Margin = new Thickness(0, 10, 0, 10),
+        };
         rows.Children.Add(dBox);
+        rows.Children.Add(div);
         rows.Children.Add(uBox);
         Grid.SetRow(rows, 1);
         root.Children.Add(rows);
-
-        _foot = new TextBlock { Text = Loc.T("widgetLib.networkSpeed.title"), FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(142, 209, 250, 229) };
-        Grid.SetRow(_foot, 2);
-        root.Children.Add(_foot);
 
         var bg = MakeAngleGradient(150, (0, "#064E3B"), (1, "#0A1916"));
         var card = CreateCardShell(158, 158, bg, SolidAlpha(56, 52, 211, 153), 26);
@@ -353,17 +360,17 @@ internal sealed class NetworkSpeedWidgetView : BaseWidgetView
         OnSystemUpdated(initial);
     }
 
-    private static (Border Box, TextBlock Num, TextBlock Unit) BuildRow(string glyph, string iconHex, string unitHex)
+    private static (Grid Row, TextBlock Num, TextBlock Unit) BuildRow(string glyph, string iconHex, string unitHex, double numSize)
     {
-        var g = new Grid { Margin = new Thickness(10, 7, 10, 7) };
-        g.Children.Add(new TextBlock { Text = glyph, FontFamily = FluentIconFont, FontSize = 12.5, Foreground = Solid(iconHex), VerticalAlignment = VerticalAlignment.Center });
+        var g = new Grid();
+        g.Children.Add(new TextBlock { Text = glyph, FontFamily = FluentIconFont, FontSize = 13, Foreground = Solid(iconHex), VerticalAlignment = VerticalAlignment.Center });
         var vals = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
-        var num = new TextBlock { FontFamily = DisplayFont, FontSize = 18.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
-        var unit = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid(unitHex), Margin = new Thickness(3, 0, 0, 2.5), VerticalAlignment = VerticalAlignment.Bottom };
+        var num = EnableTabularNums(new TextBlock { FontFamily = DisplayFont, FontSize = numSize, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
+        var unit = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid(unitHex), Margin = new Thickness(3.5, 0, 0, numSize > 20 ? 3.5 : 2.5), VerticalAlignment = VerticalAlignment.Bottom };
         vals.Children.Add(num);
         vals.Children.Add(unit);
         g.Children.Add(vals);
-        return (new Border { CornerRadius = new CornerRadius(12), Background = SolidAlpha(72, 0, 0, 0), Child = g }, num, unit);
+        return (g, num, unit);
     }
 
     private static (string Num, string Unit) FormatRate(double bps)
@@ -376,6 +383,7 @@ internal sealed class NetworkSpeedWidgetView : BaseWidgetView
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
+        _lastSys = sys;
         _wifiIcon.Text = sys.WifiConnected ? "\uE701" : "\uE871";
         _wifiIcon.Foreground = sys.WifiConnected ? Solid("#34D399") : Solid("#FB7185");
         _ssid.Text = sys.WifiConnected ? (string.IsNullOrWhiteSpace(sys.WifiSsid) ? Loc.T("system.ethernet") : sys.WifiSsid) : Loc.T("system.offline");
@@ -385,14 +393,13 @@ internal sealed class NetworkSpeedWidgetView : BaseWidgetView
         _upNum.Text = u.Num; _upUnit.Text = u.Unit;
     }
 
-    public override void OnLocaleOrSettingsUpdated() => _foot.Text = Loc.T("widgetLib.networkSpeed.title");
+    public override void OnLocaleOrSettingsUpdated() => OnSystemUpdated(_lastSys);
 }
 
 // 15. Clean Light Matte Storage Drives Widget (330×158)
 internal sealed class StorageWidgetView : BaseWidgetView
 {
     public override string WidgetId => "storage";
-    private static readonly string[] BarHex = { "#FF9F0A", "#30D158", "#6366F1", "#EC4899" };
 
     private readonly ShellController _controller;
     private readonly bool _isPreview;
@@ -405,7 +412,7 @@ internal sealed class StorageWidgetView : BaseWidgetView
         _controller = controller;
         _isPreview = isPreview;
 
-        var root = new Grid { Margin = new Thickness(14) };
+        var root = new Grid { Margin = new Thickness(15, 14, 15, 12) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
@@ -414,13 +421,13 @@ internal sealed class StorageWidgetView : BaseWidgetView
         lt.Children.Add(new TextBlock { Text = "\uEDA2", FontFamily = FluentIconFont, FontSize = 12, Foreground = Solid("#475569"), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
         _title = new TextBlock { Text = Loc.T("widgetLib.storage.title"), FontFamily = UiFont, FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Solid("#1E293B") };
         lt.Children.Add(_title);
-        _count = new TextBlock { FontFamily = UiFont, FontSize = 10.2, FontWeight = FontWeights.SemiBold, Foreground = Solid("#94A3B8"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        _count = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 10.2, FontWeight = FontWeights.SemiBold, Foreground = Solid("#64748B"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
         head.Children.Add(lt);
         head.Children.Add(_count);
         Grid.SetRow(head, 0);
         root.Children.Add(head);
 
-        _list = new StackPanel { Tag = NoDragTag };
+        _list = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Tag = NoDragTag };
         Grid.SetRow(_list, 1);
         root.Children.Add(_list);
 
@@ -438,63 +445,87 @@ internal sealed class StorageWidgetView : BaseWidgetView
 
         if (drives.Count == 0)
         {
-            _list.Children.Add(new TextBlock { Text = "C:\\", FontFamily = UiFont, FontSize = 11, Foreground = Solid("#94A3B8"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 32, 0, 0) });
+            _list.Children.Add(new TextBlock { Text = "C:\\", FontFamily = UiFont, FontSize = 11, Foreground = Solid("#64748B"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 16, 0, 0) });
             return;
         }
 
-        for (int i = 0; i < Math.Min(3, drives.Count); i++)
+        int shown = Math.Min(3, drives.Count);
+        bool single = shown == 1;
+        for (int i = 0; i < shown; i++)
         {
             var d = drives[i];
             string drivePath = d.Name.EndsWith("\\") ? d.Name : d.Name + "\\";
+            double pct = Math.Clamp(d.UsedPercent, 0, 100);
+            string barColor = pct >= 90 ? "#DC2626" : pct >= 75 ? "#D97706" : "#2563EB";
+
             var sp = new StackPanel();
             var row = new Grid();
             row.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrWhiteSpace(d.Label) ? d.Name : $"{d.Name} ({d.Label})",
                 FontFamily = UiFont,
-                FontSize = 11,
+                FontSize = single ? 12.5 : 11,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Solid("#1E293B"),
-                MaxWidth = 175,
+                Foreground = Solid("#0F172A"),
+                MaxWidth = 172,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
-            row.Children.Add(new TextBlock
+            var meta = EnableTabularNums(new TextBlock
             {
-                Text = $"{d.UsedGb:0} / {d.TotalGb:0} GB",
+                Text = single ? $"{d.UsedGb:0} / {d.TotalGb:0} GB · {d.UsedPercent}%" : $"{d.UsedGb:0} / {d.TotalGb:0} GB",
                 FontFamily = UiFont,
-                FontSize = 10.5,
+                FontSize = single ? 11 : 10.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Solid("#64748B"),
                 HorizontalAlignment = HorizontalAlignment.Right,
             });
+            row.Children.Add(meta);
             sp.Children.Add(row);
 
-            var track = new Grid { Height = 5, Margin = new Thickness(0, 5, 0, 0) };
-            track.Children.Add(new Border { CornerRadius = new CornerRadius(2.5), Background = SolidAlpha(180, 203, 213, 225) });
+            var track = new Grid { Height = single ? 7 : 5, Margin = new Thickness(0, single ? 9 : 5, 0, 0) };
+            track.Children.Add(new Border { CornerRadius = new CornerRadius(single ? 3.5 : 2.5), Background = Solid("#E2E8F0") });
+            var fillGrid = new Grid();
+            fillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.5, pct), GridUnitType.Star) });
+            fillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, 100 - Math.Max(0.5, pct)), GridUnitType.Star) });
             var fill = new Border
             {
-                CornerRadius = new CornerRadius(2.5),
-                Background = Solid(d.UsedPercent >= 90 ? "#FF3B30" : BarHex[i % BarHex.Length]),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Width = Math.Max(8, 282.0 * Math.Clamp(d.UsedPercent, 0, 100) / 100.0),
+                CornerRadius = new CornerRadius(single ? 3.5 : 2.5),
+                Background = Solid(barColor),
             };
-            track.Children.Add(fill);
+            Grid.SetColumn(fill, 0);
+            fillGrid.Children.Add(fill);
+            track.Children.Add(fillGrid);
             sp.Children.Add(track);
 
             var btn = CreatePlainButton(sp, () =>
             {
                 if (!_isPreview) _controller.DesktopItems.OpenItem(drivePath);
-            }, bg: Solid("#F1F5F9"), hoverBg: Solid("#E2E8F0"), radius: new CornerRadius(12), padding: new Thickness(10, 6, 10, 6));
+            }, bg: Brushes.Transparent, hoverBg: Solid("#F1F5F9"), radius: new CornerRadius(10), padding: new Thickness(6, single ? 10 : 6, 6, single ? 10 : 6));
             btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            btn.Margin = new Thickness(0, 0, 0, i < Math.Min(3, drives.Count) - 1 ? 6 : 0);
-            _list.Children.Add(btn);
+
+            if (i < shown - 1)
+            {
+                var wrap = new Border
+                {
+                    BorderBrush = Solid("#E2E8F0"),
+                    BorderThickness = new Thickness(0, 0, 0, 1),
+                    Padding = new Thickness(0, 0, 0, 2),
+                    Margin = new Thickness(0, 0, 0, 2),
+                    Child = btn,
+                };
+                _list.Children.Add(wrap);
+            }
+            else
+            {
+                _list.Children.Add(btn);
+            }
         }
     }
 
     public override void OnLocaleOrSettingsUpdated() => _title.Text = Loc.T("widgetLib.storage.title");
 }
 
-// 16. Colorful Quick Controls 2×2 Widget (158×158)
+// 16. Matte Tactile Quick Controls 2×2 Widget (158×158)
 internal sealed class QuickControlsWidgetView : BaseWidgetView
 {
     public override string WidgetId => "quick-controls";
@@ -513,26 +544,27 @@ internal sealed class QuickControlsWidgetView : BaseWidgetView
         _controller = controller;
         _isPreview = isPreview;
 
-        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Rows = 2, Margin = new Thickness(11) };
+        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Rows = 2, Margin = new Thickness(10) };
 
-        (_muteBtn, _muteIcon, _muteText) = BuildTile("\uE767", "100%", "#30D158", "#A7F3D0", () =>
+        (_muteBtn, _muteIcon, _muteText) = BuildTile("\uE767", "100%", () =>
         {
             if (!_isPreview) _controller.ToggleMuteFromBar();
         });
-        var (snapBtn, _, snapText) = BuildTile("\uE722", Loc.T("widgets.ctrlSnap"), "#F59E0B", "#FDE68A", () =>
+        var (snapBtn, _, snapText) = BuildTile("\uE722", Loc.T("widgets.ctrlSnap"), () =>
         {
             if (!_isPreview) _controller.TriggerScreenshotFromBar();
         });
-        var (lockBtn, _, lockText) = BuildTile("\uE72E", Loc.T("widgets.ctrlLock"), "#6366F1", "#C7D2FE", () =>
+        var (lockBtn, _, lockText) = BuildTile("\uE72E", Loc.T("widgets.ctrlLock"), () =>
         {
             if (!_isPreview) Win32Native.LockWorkStation();
         });
-        var (setBtn, _, setText) = BuildTile("\uE713", Loc.T("widgets.ctrlSettings"), "#242731", "#E2E8F0", () =>
+        var (setBtn, _, setText) = BuildTile("\uE713", Loc.T("widgets.ctrlSettings"), () =>
         {
             if (!_isPreview) _controller.OpenSettingsWindow(0);
-        }, solidDark: true);
+        });
 
         _snapText = snapText; _lockText = lockText; _setText = setText;
+        EnableTabularNums(_muteText);
         grid.Children.Add(_muteBtn);
         grid.Children.Add(snapBtn);
         grid.Children.Add(lockBtn);
@@ -545,34 +577,40 @@ internal sealed class QuickControlsWidgetView : BaseWidgetView
     }
 
     private static (System.Windows.Controls.Button Btn, TextBlock Icon, TextBlock Label) BuildTile(
-        string glyph, string label, string baseHex, string fgHex, Action onClick, bool solidDark = false)
+        string glyph, string label, Action onClick)
     {
-        var baseCol = Hex(baseHex);
-        var bg = solidDark ? Solid(baseHex) : Freeze(new SolidColorBrush(Color.FromArgb(56, baseCol.R, baseCol.G, baseCol.B)));
-        var hov = solidDark ? Solid("#2E3240") : Freeze(new SolidColorBrush(Color.FromArgb(84, baseCol.R, baseCol.G, baseCol.B)));
-        var brd = solidDark ? SolidAlpha(30, 255, 255, 255) : Freeze(new SolidColorBrush(Color.FromArgb(78, baseCol.R, baseCol.G, baseCol.B)));
-
-        var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var ic = new TextBlock { Text = glyph, FontFamily = FluentIconFont, FontSize = 18, Foreground = Solid(fgHex), HorizontalAlignment = HorizontalAlignment.Center };
-        var lb = new TextBlock { Text = label, FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = Solid(fgHex), Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
+        var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 58 };
+        var ic = new TextBlock { Text = glyph, FontFamily = FluentIconFont, FontSize = 17, Foreground = Solid("#F1F5F9"), HorizontalAlignment = HorizontalAlignment.Center };
+        var lb = new TextBlock { Text = label, FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#CBD5E1"), Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         sp.Children.Add(ic);
         sp.Children.Add(lb);
 
-        var btn = CreatePlainButton(sp, onClick, bg: bg, hoverBg: hov, borderBrush: brd, borderThickness: 1, radius: new CornerRadius(17));
-        btn.Margin = new Thickness(3.5);
+        var btn = CreatePlainButton(sp, onClick, bg: Solid("#1D2028"), hoverBg: Solid("#282C38"), borderBrush: SolidAlpha(20, 255, 255, 255), borderThickness: 1, radius: new CornerRadius(14));
+        btn.Margin = new Thickness(3);
         return (btn, ic, lb);
     }
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
-        var c = sys.Muted ? Hex("#F43F5E") : Hex("#10B981");
-        var fg = sys.Muted ? Solid("#FECDD3") : Solid("#A7F3D0");
-        _muteBtn.Background = Freeze(new SolidColorBrush(Color.FromArgb(sys.Muted ? (byte)64 : (byte)56, c.R, c.G, c.B)));
-        _muteBtn.BorderBrush = Freeze(new SolidColorBrush(Color.FromArgb(84, c.R, c.G, c.B)));
-        _muteIcon.Text = sys.Muted ? "\uE74F" : "\uE767";
-        _muteIcon.Foreground = fg;
-        _muteText.Foreground = fg;
-        _muteText.Text = sys.Muted ? Loc.T("system.muted") : $"{sys.Volume}%";
+        if (sys.Muted)
+        {
+            var rose = Hex("#F43F5E");
+            _muteBtn.Background = Freeze(new SolidColorBrush(Color.FromArgb(44, rose.R, rose.G, rose.B)));
+            _muteBtn.BorderBrush = Freeze(new SolidColorBrush(Color.FromArgb(78, rose.R, rose.G, rose.B)));
+            _muteIcon.Text = "\uE74F";
+            _muteIcon.Foreground = Solid("#FB7185");
+            _muteText.Foreground = Solid("#FECDD3");
+            _muteText.Text = Loc.T("system.muted");
+        }
+        else
+        {
+            _muteBtn.Background = Solid("#1D2028");
+            _muteBtn.BorderBrush = SolidAlpha(20, 255, 255, 255);
+            _muteIcon.Text = "\uE767";
+            _muteIcon.Foreground = Solid("#34D399");
+            _muteText.Foreground = Solid("#CBD5E1");
+            _muteText.Text = $"{sys.Volume}%";
+        }
     }
 
     public override void OnLocaleOrSettingsUpdated()

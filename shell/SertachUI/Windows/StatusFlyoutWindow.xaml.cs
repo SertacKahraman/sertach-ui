@@ -32,6 +32,7 @@ internal enum StatusFlyoutMode
     None,
     ControlCenter,
     Wifi,
+    Bluetooth,
     Battery,
     Volume,
     Calendar,
@@ -62,6 +63,15 @@ public partial class StatusFlyoutWindow : Window
     private readonly DispatcherTimer _clockTimer;
     private readonly DispatcherTimer _deferredDeactivateTimer;
     private readonly DispatcherTimer _nativeTrayMenuWatchTimer;
+    private CancellationTokenSource? _wifiMonitorCts;
+    private bool _hasRenderedOnce;
+    private int _openSeq;
+    private bool _btLoading;
+    private bool _btRefreshQueued;
+    private DateTime _btRefreshAnimationUntilUtc;
+    private string? _btConnectingId;
+    private double _pendingPrevFrameW;
+    private double _pendingPrevFrameH;
 
     private IntPtr _hwnd;
     private StatusFlyoutMode _currentMode = StatusFlyoutMode.None;
@@ -71,6 +81,7 @@ public partial class StatusFlyoutWindow : Window
     private bool _openBelow = true;
     private double _anchorEdgeDipY = 26;
     private double? _anchorCenterDipX;
+    private double _lastAnchorOriginX = 0.5;
     private bool _isClosing;
     internal StatusFlyoutMode CurrentMode => _currentMode;
     private int _closeSeq;
@@ -265,7 +276,15 @@ public partial class StatusFlyoutWindow : Window
                 CloseFlyout();
             }
         };
-        Closed += (_, _) => SpringMotion.CancelByOwner(this);
+        Closed += (_, _) =>
+        {
+            _openSeq++;
+            _clockTimer.Stop();
+            _deferredDeactivateTimer.Stop();
+            _nativeTrayMenuWatchTimer.Stop();
+            CancelWifiMonitor();
+            SpringMotion.CancelByOwner(this);
+        };
     }
 
     internal void ToggleOrOpen(
@@ -380,46 +399,46 @@ public partial class StatusFlyoutWindow : Window
 
         _isClosing = true;
         int seq = ++_closeSeq;
+        _openSeq++;
+        CancelWifiMonitor();
         _lastClosedMode = _currentMode;
         _lastClosedUtc = DateTime.UtcNow;
-        SpringMotion.CancelByOwner(this);
+
+        // Preserve live frame.* velocity for silky mid-flight retreat; cancel only unrelated sub-layers
+        SpringMotion.Cancel(this, "frame.scale");
+        SpringMotion.Cancel(this, "root.x");
+        SpringMotion.Cancel(this, "root.y");
+        SpringMotion.Cancel(this, "root.w");
+        SpringMotion.Cancel(this, "root.h");
+        SpringMotion.Cancel(this, "root.scale");
+        SpringMotion.Cancel(this, "root.opacity");
+        SpringMotion.Cancel(this, "out.x");
+        SpringMotion.Cancel(this, "out.opacity");
+        SpringMotion.Cancel(this, "content.x");
+        SpringMotion.Cancel(this, "content.y");
+        SpringMotion.Cancel(this, "content.scale");
+        SpringMotion.Cancel(this, "footer.y");
+        ClearMorphSizing();
 
         RootScaleTransform.ScaleX = 1.0;
         RootScaleTransform.ScaleY = 1.0;
         AnimatedRoot.Opacity = 1.0;
         RootSurface.Opacity = 1.0;
 
-        FlyoutFrame.RenderTransformOrigin = _openBelow
-            ? new System.Windows.Point(0.5, 0.0)
-            : new System.Windows.Point(0.5, 1.0);
+        FlyoutFrame.RenderTransformOrigin = new System.Windows.Point(_lastAnchorOriginX, _openBelow ? 0.0 : 1.0);
 
-        double exitY = _openBelow ? -14.0 : 14.0;
-        double exitVelY = _openBelow ? -42.0 : 42.0;
-        SpringMotion.Animate(
-            this,
-            "frame.y",
-            FrameSlideTransform.Y,
-            exitY,
-            SpringPreset.Dismiss,
-            v => FrameSlideTransform.Y = v,
-            initialVelocity: exitVelY);
-        SpringMotion.Animate(
-            this,
-            "frame.scale",
-            FrameScaleTransform.ScaleX,
-            0.965,
-            SpringPreset.Dismiss with { Precision = 0.002 },
-            v =>
-            {
-                FrameScaleTransform.ScaleX = v;
-                FrameScaleTransform.ScaleY = v;
-            });
+        double exitY = _openBelow ? -12.0 : 12.0;
+        SpringMotion.Animate(this, "content.opacity", ContentHost.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => ContentHost.Opacity = Math.Clamp(v, 0.0, 1.0));
+        SpringMotion.Animate(this, "footer.opacity", FooterSurface.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => FooterSurface.Opacity = Math.Clamp(v, 0.0, 1.0));
+        SpringMotion.Animate(this, "frame.y", FrameSlideTransform.Y, exitY, SpringPreset.SmoothPanelRetreat, v => FrameSlideTransform.Y = v);
+        SpringMotion.Animate(this, "frame.sx", FrameScaleTransform.ScaleX, 0.90, SpringPreset.SmoothPanelRetreat with { Precision = 0.002 }, v => FrameScaleTransform.ScaleX = v);
+        SpringMotion.Animate(this, "frame.sy", FrameScaleTransform.ScaleY, 0.78, SpringPreset.SmoothPanelRetreat with { Precision = 0.002 }, v => FrameScaleTransform.ScaleY = v);
         SpringMotion.Animate(
             this,
             "frame.opacity",
             FlyoutFrame.Opacity,
             0.0,
-            SpringPreset.Dismiss with { Precision = 0.015 },
+            SpringPreset.SmoothFadeOut,
             v => FlyoutFrame.Opacity = Math.Clamp(v, 0.0, 1.0),
             () =>
             {
@@ -427,13 +446,20 @@ public partial class StatusFlyoutWindow : Window
                 _isClosing = false;
                 Hide();
                 ResetVisualTransforms();
+                ContentHost.Children.Clear();
+                FooterHost.Children.Clear();
+                _liveClockText = null;
+                _liveTimerCountdownText = null;
+                _notifEmptyText = null;
+                _searchIconCache.Clear();
+                _searchIconCacheOrder.Clear();
                 _currentMode = StatusFlyoutMode.None;
                 if (wasSystemTray)
                 {
                     _controller.TrayApps.EnsureOverflowClosedAsync();
                 }
-            },
-            initialVelocity: -1.4);
+                _controller.ScheduleIdleMemoryTrim();
+            });
     }
 
     private void RootSurface_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -447,12 +473,28 @@ public partial class StatusFlyoutWindow : Window
         CardInnerClip.Clip = clip;
     }
 
+    private double ComputeAnchorOriginX(double targetVisualLeft, double panelWidth) =>
+        _anchorCenterDipX.HasValue && panelWidth > 1.0
+            ? Math.Clamp((_anchorCenterDipX.Value - targetVisualLeft) / panelWidth, 0.12, 0.88)
+            : 0.5;
+
     private static double SnapDip(double dip, double dpiScale) =>
         dpiScale > 0 ? Math.Round(dip * dpiScale) / dpiScale : Math.Round(dip);
+
+    private void ClearMorphSizing()
+    {
+        SpringMotion.Cancel(this, "root.h");
+        SpringMotion.Cancel(this, "root.w");
+        RootSurface.Height = double.NaN;
+        OuterStageGrid.MinHeight = 0;
+        OuterStageGrid.MinWidth = 0;
+        FlyoutFrame.VerticalAlignment = VerticalAlignment.Stretch;
+    }
 
     private void ResetVisualTransforms()
     {
         ClearOutgoingSnapshot();
+        ClearMorphSizing();
         FlyoutFrame.Opacity = 1.0;
         FrameScaleTransform.ScaleX = 1.0;
         FrameScaleTransform.ScaleY = 1.0;
@@ -469,6 +511,8 @@ public partial class StatusFlyoutWindow : Window
         ContentScaleTransform.ScaleY = 1.0;
         ContentSlideTransform.X = 0.0;
         ContentSlideTransform.Y = 0.0;
+        FooterSurface.Opacity = 1.0;
+        FooterSlideTransform.Y = 0.0;
     }
 
     private void ClearOutgoingSnapshot()
@@ -566,19 +610,22 @@ public partial class StatusFlyoutWindow : Window
         _liveClockText = null;
         _liveTimerCountdownText = null;
         _notifEmptyText = null;
+        ClearMorphSizing();
         ContentHost.Children.Clear();
         FooterHost.Children.Clear();
         ApplySurfaceTheme(_isDark);
 
         RootSurface.Width = _currentMode switch
         {
-            StatusFlyoutMode.Volume => 336,
+            StatusFlyoutMode.ControlCenter => 360,
+            StatusFlyoutMode.Volume => 360,
             StatusFlyoutMode.Battery => 336,
             StatusFlyoutMode.Wifi => 360,
+            StatusFlyoutMode.Bluetooth => 360,
             StatusFlyoutMode.Calendar => 348,
             StatusFlyoutMode.Search => 368,
             StatusFlyoutMode.SystemTray => 284,
-            _ => 356,
+            _ => 360,
         };
 
         var sys = _controller.SystemStatus.ReadStatus(
@@ -592,6 +639,9 @@ public partial class StatusFlyoutWindow : Window
                 break;
             case StatusFlyoutMode.Wifi:
                 BuildWifiPanel(sys);
+                break;
+            case StatusFlyoutMode.Bluetooth:
+                BuildBluetoothPanel();
                 break;
             case StatusFlyoutMode.Battery:
                 BuildBatteryPanel(sys);
@@ -622,29 +672,34 @@ public partial class StatusFlyoutWindow : Window
         if (animateEntrance && wasVisible && _pendingHorizontalSlideDir != 0)
         {
             AnimatedRoot.Opacity = 0.0;
-            SlideTransform.X = _pendingHorizontalSlideDir * 12.0;
+            SlideTransform.X = _pendingHorizontalSlideDir * 16.0;
             SlideTransform.Y = 0.0;
         }
         else if (animateEntrance)
         {
             ClearOutgoingSnapshot();
-            FlyoutFrame.RenderTransformOrigin = _openBelow
-                ? new System.Windows.Point(0.5, 0.0)
-                : new System.Windows.Point(0.5, 1.0);
+            double preW = RootSurface.Width;
+            double preLeft = _anchorCenterDipX.HasValue ? _anchorCenterDipX.Value - preW / 2.0 : mon.DipRight - preW - 10;
+            preLeft = Math.Clamp(preLeft, minX, Math.Max(minX, mon.DipRight - preW - 10));
+            _lastAnchorOriginX = ComputeAnchorOriginX(preLeft, preW);
+            FlyoutFrame.RenderTransformOrigin = new System.Windows.Point(_lastAnchorOriginX, _openBelow ? 0.0 : 1.0);
             FlyoutFrame.Opacity = 0.0;
             FrameSlideTransform.Y = _openBelow
-                ? (wasVisible ? -10.0 : -14.0)
-                : (wasVisible ? 10.0 : 14.0);
-            double preScale = wasVisible ? 0.975 : 0.965;
-            FrameScaleTransform.ScaleX = preScale;
-            FrameScaleTransform.ScaleY = preScale;
+                ? (wasVisible ? -10.0 : -16.0)
+                : (wasVisible ? 10.0 : 16.0);
+            FrameScaleTransform.ScaleX = wasVisible ? 0.92 : 0.86;
+            FrameScaleTransform.ScaleY = wasVisible ? 0.82 : 0.68;
             RootSurface.Opacity = 1.0;
             AnimatedRoot.Opacity = 1.0;
             SlideTransform.X = 0.0;
             SlideTransform.Y = 0.0;
+            ContentHost.Opacity = 0.0;
             ContentSlideTransform.X = 0.0;
-            ContentSlideTransform.Y = 0.0;
-            ContentHost.Opacity = 1.0;
+            ContentSlideTransform.Y = _openBelow ? -8.0 : 8.0;
+            ContentScaleTransform.ScaleX = 0.98;
+            ContentScaleTransform.ScaleY = 0.98;
+            FooterSurface.Opacity = 0.0;
+            FooterSlideTransform.Y = _openBelow ? -6.0 : 6.0;
         }
 
         // Pre-position before first Show() and start invisible so the window never flashes at (0,0) or pops in raw
@@ -671,13 +726,25 @@ public partial class StatusFlyoutWindow : Window
 
         InvalidateMeasure();
         RootSurface.Measure(new System.Windows.Size(RootSurface.Width, screenH));
+        double naturalH = RootSurface.DesiredSize.Height > 40
+            ? RootSurface.DesiredSize.Height
+            : (RootSurface.ActualHeight > 0 ? RootSurface.ActualHeight : 280);
+
+        // Pre-lock the morph stage BEFORE UpdateLayout() so the Win32 HWND never shrinks/jumps for 1 frame
+        if (animateEntrance && wasVisible && _pendingHorizontalSlideDir != 0
+            && _pendingPrevFrameH > 40 && Math.Abs(_pendingPrevFrameH - naturalH) > 2.0)
+        {
+            double stageH = Math.Max(_pendingPrevFrameH, naturalH);
+            OuterStageGrid.MinHeight = stageH + 48.0;
+            FlyoutFrame.VerticalAlignment = _openBelow ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            RootSurface.Height = _pendingPrevFrameH;
+        }
+
         UpdateLayout();
 
         var dpi = VisualTreeHelper.GetDpi(this);
         double w = RootSurface.Width;
-        double h = RootSurface.DesiredSize.Height > 40
-            ? RootSurface.DesiredSize.Height
-            : (RootSurface.ActualHeight > 0 ? RootSurface.ActualHeight : 280);
+        double h = naturalH;
 
         double targetVisualLeft = _anchorCenterDipX.HasValue
             ? _anchorCenterDipX.Value - w / 2.0
@@ -692,7 +759,7 @@ public partial class StatusFlyoutWindow : Window
         AnimatedRoot.BeginAnimation(OpacityProperty, null);
         SlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
 
-        PlayFluidTransition(animateEntrance, wasVisible, prevLeft, prevMode, targetVisualLeft, targetVisualTop, dpi.DpiScaleX, dpi.DpiScaleY);
+        PlayFluidTransition(animateEntrance, wasVisible, prevLeft, prevMode, targetVisualLeft, targetVisualTop, naturalH, dpi.DpiScaleX, dpi.DpiScaleY);
 
         Activate();
         _controller.KeepStatusBarOnTop();
@@ -705,11 +772,13 @@ public partial class StatusFlyoutWindow : Window
         StatusFlyoutMode prevMode,
         double targetVisualLeft,
         double targetVisualTop,
+        double naturalH,
         double dpiX,
         double dpiY)
     {
         var opacityPreset = SpringPreset.Snappy with { Precision = 0.004 };
         var scalePreset = SpringPreset.Snappy with { Precision = 0.002 };
+        int openSeq = ++_openSeq;
 
         // Place Win32 HWND exactly ONCE at pixel-snapped padded coordinates
         SpringMotion.Cancel(this, "win.left");
@@ -717,52 +786,136 @@ public partial class StatusFlyoutWindow : Window
         Left = SnapDip(targetVisualLeft - PadLeft, dpiX);
         Top = SnapDip(targetVisualTop - PadTop, dpiY);
 
-        // Keep inner ContentHost completely static; animate either FlyoutFrame (panel switch) or AnimatedRoot (SwitchMode push/pop)
+        // Keep inner ContentHost static in Cases A/C; Case B drives staggered unveil
         SpringMotion.Cancel(this, "root.scale");
         SpringMotion.Cancel(this, "content.scale");
         SpringMotion.Cancel(this, "content.x");
         SpringMotion.Cancel(this, "content.y");
         SpringMotion.Cancel(this, "content.opacity");
+        SpringMotion.Cancel(this, "footer.opacity");
+        SpringMotion.Cancel(this, "footer.y");
         RootScaleTransform.ScaleX = 1.0;
         RootScaleTransform.ScaleY = 1.0;
-        ContentScaleTransform.ScaleX = 1.0;
-        ContentScaleTransform.ScaleY = 1.0;
-        ContentSlideTransform.X = 0.0;
-        ContentSlideTransform.Y = 0.0;
-        ContentHost.Opacity = 1.0;
         RootSurface.Opacity = 1.0;
 
-        // Case A: In-flyout drill-in or back navigation (ControlCenter <-> Wifi / Volume / Battery)
+        // Case A: In-flyout drill-in or back navigation (ControlCenter <-> Wifi / Bluetooth / Volume / Battery)
         if (wasVisible && _pendingHorizontalSlideDir != 0)
         {
             int dir = _pendingHorizontalSlideDir;
             _pendingHorizontalSlideDir = 0;
 
-            SettleFrameImmediate();
+            double prevW = _pendingPrevFrameW;
+            double prevH = _pendingPrevFrameH;
+            _pendingPrevFrameW = 0;
+            _pendingPrevFrameH = 0;
+
+            double targetW = RootSurface.Width;
+            double targetH = naturalH;
+
+            // Cancel only unrelated frame/content/footer springs; DO NOT call ClearMorphSizing() here
+            // because OuterStageGrid.MinHeight and RootSurface.Height are pre-locked for zero jump!
+            SpringMotion.Cancel(this, "frame.y");
+            SpringMotion.Cancel(this, "frame.sx");
+            SpringMotion.Cancel(this, "frame.sy");
+            SpringMotion.Cancel(this, "frame.scale");
+            SpringMotion.Cancel(this, "frame.opacity");
+            SpringMotion.Cancel(this, "content.opacity");
+            SpringMotion.Cancel(this, "content.y");
+            SpringMotion.Cancel(this, "content.scale");
+            SpringMotion.Cancel(this, "footer.opacity");
+            SpringMotion.Cancel(this, "footer.y");
+
+            ContentScaleTransform.ScaleX = 1.0;
+            ContentScaleTransform.ScaleY = 1.0;
+            ContentSlideTransform.X = 0.0;
+            ContentSlideTransform.Y = 0.0;
+            ContentHost.Opacity = 1.0;
+            FooterSurface.Opacity = 1.0;
+            FooterSlideTransform.Y = 0.0;
+            FlyoutFrame.Opacity = 1.0;
+            FrameScaleTransform.ScaleX = 1.0;
+            FrameScaleTransform.ScaleY = 1.0;
+            FrameSlideTransform.Y = 0.0;
+
+            // True liquid-glass container morph (real Height/Width spring inside fixed-size OuterStageGrid):
+            // zero HWND resize jitter, zero squashed text, razor-sharp 12px corners at every frame!
+            if (prevH > 40 && Math.Abs(prevH - targetH) > 2.0)
+            {
+                double stageH = Math.Max(prevH, targetH);
+                OuterStageGrid.MinHeight = stageH + 48.0;
+                FlyoutFrame.VerticalAlignment = _openBelow ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+                if (!_openBelow)
+                {
+                    var mon = MonitorService.GetTargetMonitor();
+                    Top = SnapDip(Math.Max(mon.DipTop + 10, _anchorEdgeDipY - stageH - 8) - PadTop, dpiY);
+                }
+                RootSurface.Height = prevH;
+                SpringMotion.AnimateFrom(
+                    this,
+                    "root.h",
+                    prevH,
+                    targetH,
+                    SpringPreset.SmoothPanelOpen with { Precision = 0.25 },
+                    v => RootSurface.Height = Math.Max(40.0, v),
+                    () =>
+                    {
+                        RootSurface.Height = double.NaN;
+                        OuterStageGrid.MinHeight = 0;
+                        FlyoutFrame.VerticalAlignment = VerticalAlignment.Stretch;
+                        if (!_openBelow)
+                        {
+                            Top = SnapDip(targetVisualTop - PadTop, dpiY);
+                        }
+                    });
+            }
+
+            if (prevW > 40 && Math.Abs(prevW - targetW) > 1.0)
+            {
+                OuterStageGrid.MinWidth = Math.Max(prevW, targetW) + 48.0;
+                RootSurface.Width = prevW;
+                SpringMotion.AnimateFrom(
+                    this,
+                    "root.w",
+                    prevW,
+                    targetW,
+                    SpringPreset.SmoothPanelOpen with { Precision = 0.25 },
+                    v => RootSurface.Width = Math.Max(120.0, v),
+                    () =>
+                    {
+                        OuterStageGrid.MinWidth = 0;
+                        RootSurface.Width = targetW;
+                    });
+            }
 
             SlideTransform.Y = 0.0;
-            SpringMotion.AnimateFrom(this, "root.x", dir * 12.0, 0.0, SpringPreset.Smooth, v => SlideTransform.X = v);
-            SpringMotion.AnimateFrom(this, "root.opacity", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.005 }, v => AnimatedRoot.Opacity = Math.Clamp(v, 0.0, 1.0));
+            SpringMotion.AnimateFrom(this, "root.x", dir * 20.0, 0.0, SpringPreset.SmoothFollow, v => SlideTransform.X = v, delaySeconds: 0.025);
+            SpringMotion.AnimateFrom(this, "root.opacity", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => AnimatedRoot.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: 0.025);
+            SpringMotion.AnimateFrom(this, "root.scale", 0.985, 1.0, SpringPreset.SmoothPopoverIn with { Precision = 0.0015 }, v =>
+            {
+                RootScaleTransform.ScaleX = v;
+                RootScaleTransform.ScaleY = v;
+            }, delaySeconds: 0.025);
 
             if (OutgoingSnapshot.Visibility == Visibility.Visible)
             {
-                SpringMotion.AnimateFrom(this, "out.x", 0.0, -dir * 12.0, SpringPreset.Smooth, v => OutgoingSlideTransform.X = v);
+                SpringMotion.AnimateFrom(this, "out.x", 0.0, -dir * 18.0, SpringPreset.SmoothFollow, v => OutgoingSlideTransform.X = v);
                 SpringMotion.AnimateFrom(
                     this,
                     "out.opacity",
                     1.0,
                     0.0,
-                    SpringPreset.QuickExit with { Precision = 0.02 },
+                    SpringPreset.SmoothFadeOut,
                     v => OutgoingSnapshot.Opacity = Math.Clamp(v, 0.0, 1.0),
                     ClearOutgoingSnapshot);
             }
             return;
         }
 
-        // Case B: Fresh entrance OR switching between ANY two top-bar panels (unified vertical glide, zero right-then-left jump)
+        // Case B: Fresh entrance OR switching between ANY two top-bar panels (Smooth asymmetric liquid unfurl + staggered content/footer unveil)
         if (animateEntrance)
         {
             ClearOutgoingSnapshot();
+            SpringMotion.Cancel(this, "frame.scale");
             SpringMotion.Cancel(this, "root.x");
             SpringMotion.Cancel(this, "root.y");
             SpringMotion.Cancel(this, "root.opacity");
@@ -770,26 +923,66 @@ public partial class StatusFlyoutWindow : Window
             SlideTransform.Y = 0.0;
             AnimatedRoot.Opacity = 1.0;
 
-            FlyoutFrame.RenderTransformOrigin = _openBelow
-                ? new System.Windows.Point(0.5, 0.0)
-                : new System.Windows.Point(0.5, 1.0);
+            double panelW = RootSurface.Width;
+            _lastAnchorOriginX = ComputeAnchorOriginX(targetVisualLeft, panelW);
+            FlyoutFrame.RenderTransformOrigin = new System.Windows.Point(_lastAnchorOriginX, _openBelow ? 0.0 : 1.0);
+
+            double startSx = wasVisible ? 0.92 : 0.86;
+            double startSy = wasVisible ? 0.82 : 0.68;
             double startY = _openBelow
-                ? (wasVisible ? -10.0 : -14.0)
-                : (wasVisible ? 10.0 : 14.0);
-            double startScale = wasVisible ? 0.975 : 0.965;
-            SpringMotion.AnimateFrom(this, "frame.y", startY, 0.0, SpringPreset.Snappy, v => FrameSlideTransform.Y = v);
-            SpringMotion.AnimateFrom(this, "frame.scale", startScale, 1.0, scalePreset, v =>
+                ? (wasVisible ? -10.0 : -16.0)
+                : (wasVisible ? 10.0 : 16.0);
+            double contentStartY = _openBelow ? -8.0 : 8.0;
+            double footerStartY = _openBelow ? -6.0 : 6.0;
+            double contentDelay = wasVisible ? 0.03 : 0.045;
+            double footerDelay = wasVisible ? 0.04 : 0.06;
+
+            void StartEntranceSprings()
             {
-                FrameScaleTransform.ScaleX = v;
-                FrameScaleTransform.ScaleY = v;
-            });
-            SpringMotion.AnimateFrom(this, "frame.opacity", 0.0, 1.0, opacityPreset, v => FlyoutFrame.Opacity = Math.Clamp(v, 0.0, 1.0));
+                SpringMotion.AnimateFrom(this, "frame.sx", startSx, 1.0, SpringPreset.SmoothPanelOpen with { Precision = 0.0015 }, v => FrameScaleTransform.ScaleX = v);
+                SpringMotion.AnimateFrom(this, "frame.sy", startSy, 1.0, SpringPreset.SmoothPanelOpen with { Precision = 0.0015 }, v => FrameScaleTransform.ScaleY = v);
+                SpringMotion.AnimateFrom(this, "frame.y", startY, 0.0, SpringPreset.SmoothPanelOpen, v => FrameSlideTransform.Y = v);
+                SpringMotion.AnimateFrom(this, "frame.opacity", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => FlyoutFrame.Opacity = Math.Clamp(v, 0.0, 1.0));
+
+                SpringMotion.AnimateFrom(this, "content.opacity", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => ContentHost.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: contentDelay);
+                SpringMotion.AnimateFrom(this, "content.y", contentStartY, 0.0, SpringPreset.SmoothPopoverIn, v => ContentSlideTransform.Y = v, delaySeconds: contentDelay);
+                SpringMotion.AnimateFrom(this, "content.scale", 0.98, 1.0, SpringPreset.SmoothPopoverIn with { Precision = 0.0015 }, v =>
+                {
+                    ContentScaleTransform.ScaleX = v;
+                    ContentScaleTransform.ScaleY = v;
+                }, delaySeconds: contentDelay);
+
+                SpringMotion.AnimateFrom(this, "footer.opacity", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => FooterSurface.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: footerDelay);
+                SpringMotion.AnimateFrom(this, "footer.y", footerStartY, 0.0, SpringPreset.SmoothPopoverIn, v => FooterSlideTransform.Y = v, delaySeconds: footerDelay);
+            }
+
+            if (!_hasRenderedOnce && !wasVisible)
+            {
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+                {
+                    if (!IsVisible || _isClosing || openSeq != _openSeq) return;
+                    _hasRenderedOnce = true;
+                    StartEntranceSprings();
+                }));
+            }
+            else
+            {
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }
             return;
         }
 
         // Case C: In-place updates (Wi-Fi expand, Tray card select, Calendar month change, mute toggle)
         ClearOutgoingSnapshot();
         SettleFrameImmediate();
+        ContentScaleTransform.ScaleX = 1.0;
+        ContentScaleTransform.ScaleY = 1.0;
+        ContentSlideTransform.X = 0.0;
+        ContentSlideTransform.Y = 0.0;
+        ContentHost.Opacity = 1.0;
+        FooterSurface.Opacity = 1.0;
+        FooterSlideTransform.Y = 0.0;
         SlideTransform.X = 0.0;
         SlideTransform.Y = 0.0;
         AnimatedRoot.Opacity = 1.0;
@@ -797,14 +990,29 @@ public partial class StatusFlyoutWindow : Window
 
     private void SettleFrameImmediate()
     {
+        ClearMorphSizing();
         SpringMotion.Cancel(this, "frame.y");
+        SpringMotion.Cancel(this, "frame.sx");
+        SpringMotion.Cancel(this, "frame.sy");
         SpringMotion.Cancel(this, "frame.scale");
         SpringMotion.Cancel(this, "frame.opacity");
+        SpringMotion.Cancel(this, "content.opacity");
+        SpringMotion.Cancel(this, "content.y");
+        SpringMotion.Cancel(this, "content.scale");
+        SpringMotion.Cancel(this, "footer.opacity");
+        SpringMotion.Cancel(this, "footer.y");
         FlyoutFrame.Opacity = 1.0;
         FrameScaleTransform.ScaleX = 1.0;
         FrameScaleTransform.ScaleY = 1.0;
         FrameSlideTransform.X = 0.0;
         FrameSlideTransform.Y = 0.0;
+        ContentHost.Opacity = 1.0;
+        ContentScaleTransform.ScaleX = 1.0;
+        ContentScaleTransform.ScaleY = 1.0;
+        ContentSlideTransform.X = 0.0;
+        ContentSlideTransform.Y = 0.0;
+        FooterSurface.Opacity = 1.0;
+        FooterSlideTransform.Y = 0.0;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -824,21 +1032,41 @@ public partial class StatusFlyoutWindow : Window
             margin: new Thickness(0, 0, 5, 8),
             onClick: () => SwitchMode(StatusFlyoutMode.Wifi)));
 
+        bool btOn = _controller.Bluetooth.IsRadioOn;
+        string btLabel = _controller.Bluetooth.FirstConnectedDeviceName ?? Loc.T("flyout.bluetooth");
         tileGrid.Children.Add(BuildWin11Tile(
             "\uE702",
-            Loc.T("flyout.bluetooth"),
-            active: false,
-            hasChevron: false,
+            btLabel,
+            active: btOn,
+            hasChevron: true,
             margin: new Thickness(3, 0, 3, 8),
-            onClick: () => OpenUriAndClose("ms-settings:bluetooth")));
+            onClick: () => SwitchMode(StatusFlyoutMode.Bluetooth)));
 
+        if ((DateTime.UtcNow - _controller.Bluetooth.LastRadioCheckUtc).TotalSeconds >= 5.0)
+        {
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                bool prevOn = _controller.Bluetooth.IsRadioOn;
+                bool nextOn = await _controller.Bluetooth.RefreshRadioStateAsync(force: true);
+                if (nextOn != prevOn && IsVisible && _currentMode == StatusFlyoutMode.ControlCenter)
+                {
+                    RenderAndPosition(animateEntrance: false);
+                }
+            });
+        }
+
+        bool nightLightOn = SystemStatusService.IsNightLightEnabled();
         tileGrid.Children.Add(BuildWin11Tile(
             "\uE708",
             Loc.T("flyout.nightLight"),
-            active: false,
+            active: nightLightOn,
             hasChevron: false,
             margin: new Thickness(5, 0, 0, 8),
-            onClick: () => OpenUriAndClose("ms-settings:nightlight")));
+            onClick: () =>
+            {
+                SystemStatusService.ToggleNightLight();
+                RenderAndPosition(animateEntrance: false);
+            }));
 
         tileGrid.Children.Add(BuildWin11Tile(
             "\uE722",
@@ -849,6 +1077,7 @@ public partial class StatusFlyoutWindow : Window
             onClick: () =>
             {
                 CloseFlyout(immediate: true);
+                _controller.NotifyScreenshotTriggered();
                 Dispatcher.InvokeAsync(async () =>
                 {
                     await Task.Delay(65);
@@ -911,10 +1140,20 @@ public partial class StatusFlyoutWindow : Window
                 reserveChevronSpace: true));
         }
 
-        // Windows 11 Elevated Footer: Battery on left, Settings & Lock icon buttons on right
+        // Windows 11 Elevated Footer: Battery on left, Clipboard, Settings & Lock icon buttons on right
         var footerDock = new DockPanel { LastChildFill = true };
         var rightIcons = new StackPanel { Orientation = Orientation.Horizontal };
-        rightIcons.Children.Add(BuildIconButton("\uE713", Loc.T("common.settings"), () => OpenUriAndClose("ms-settings:")));
+        bool showClip = _controller.PinnedStore.Settings.ClipboardHistoryEnabled;
+        if (showClip)
+        {
+            rightIcons.Children.Add(BuildIconButton("\uE77F", Loc.T("topbar.clipboardTooltip"), () =>
+            {
+                double? anchorX = _anchorCenterDipX;
+                CloseFlyout(immediate: true);
+                _controller.ToggleClipboardWindow(fromBarClick: true, anchorScreenX: anchorX);
+            }));
+        }
+        rightIcons.Children.Add(BuildIconButton("\uE713", Loc.T("common.settings"), () => OpenUriAndClose("ms-settings:"), marginLeft: showClip ? 4 : 0));
         rightIcons.Children.Add(BuildIconButton("\uE72E", Loc.T("flyout.lockScreen"), () =>
         {
             CloseFlyout(immediate: true);
@@ -936,7 +1175,7 @@ public partial class StatusFlyoutWindow : Window
             });
             batStack.Children.Add(new TextBlock
             {
-                Text = $"%{sys.BatteryPercent}",
+                Text = $"{sys.BatteryPercent}%",
                 Margin = new Thickness(7, 0, 0, 0),
                 FontFamily = UiFont,
                 FontSize = 12,
@@ -1192,6 +1431,338 @@ public partial class StatusFlyoutWindow : Window
         footerDock.Children.Add(refreshBtn);
         footerDock.Children.Add(BuildFooterLink(Loc.T("flyout.wifiMoreSettings"), () => OpenUriAndClose("ms-settings:network-wifi")));
         FooterHost.Children.Add(footerDock);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 2B. DEDICATED BLUETOOTH FLYOUT (Paired Devices + Radio + Battery %)
+    // ─────────────────────────────────────────────────────────────────────────
+    private void BuildBluetoothPanel()
+    {
+        bool btOn = _controller.Bluetooth.IsRadioOn;
+
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        var toggleSwitch = BuildWin11ToggleSwitch(btOn, nextOn =>
+        {
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                bool ok = await _controller.Bluetooth.SetRadioStateAsync(nextOn);
+                if (!ok)
+                {
+                    OpenUriAndClose("ms-settings:bluetooth");
+                    return;
+                }
+                await Task.Delay(280);
+                if (IsVisible && _currentMode == StatusFlyoutMode.Bluetooth)
+                {
+                    if (nextOn) _btRefreshQueued = true;
+                    RenderAndPosition(animateEntrance: false);
+                }
+            });
+        });
+        DockPanel.SetDock(toggleSwitch, Dock.Right);
+        header.Children.Add(toggleSwitch);
+
+        var leftGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        leftGroup.Children.Add(BuildIconButton("\uE72B", Loc.T("flyout.controlCenter"), () => SwitchMode(StatusFlyoutMode.ControlCenter)));
+        leftGroup.Children.Add(new TextBlock
+        {
+            Text = Loc.T("flyout.bluetooth"),
+            Margin = new Thickness(6, 0, 0, 0),
+            FontFamily = UiFont,
+            FontSize = 14.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = PrimaryBrush(),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        header.Children.Add(leftGroup);
+        ContentHost.Children.Add(header);
+
+        if (!btOn)
+        {
+            var offStack = new StackPanel
+            {
+                Margin = new Thickness(6, 26, 6, 30),
+                HorizontalAlignment = HorizontalAlignment.Center,
+            };
+            offStack.Children.Add(new TextBlock
+            {
+                Text = Loc.T("flyout.bluetoothOff"),
+                FontFamily = UiFont,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = PrimaryBrush(),
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+            offStack.Children.Add(new TextBlock
+            {
+                Text = Loc.T("flyout.bluetoothOffHint"),
+                FontFamily = UiFont,
+                FontSize = 12,
+                Foreground = MutedBrush(),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0),
+            });
+            ContentHost.Children.Add(offStack);
+        }
+        else
+        {
+            var devices = _controller.Bluetooth.CachedDevices;
+            if ((devices.Count == 0 || _btRefreshQueued) && !_btLoading)
+            {
+                _btRefreshQueued = false;
+                _btLoading = true;
+                string prevSig = BuildBluetoothListSignature(devices);
+                _ = Dispatcher.InvokeAsync(async () =>
+                {
+                    IReadOnlyList<BluetoothDeviceInfo> updated = devices;
+                    try
+                    {
+                        await _controller.Bluetooth.RefreshRadioStateAsync(force: true);
+                        updated = await _controller.Bluetooth.GetPairedDevicesAsync(force: true);
+                    }
+                    finally
+                    {
+                        _btLoading = false;
+                    }
+                    if (IsVisible && _currentMode == StatusFlyoutMode.Bluetooth
+                        && !string.Equals(BuildBluetoothListSignature(updated), prevSig, StringComparison.Ordinal))
+                    {
+                        RenderAndPosition(animateEntrance: false);
+                    }
+                });
+            }
+
+            if (devices.Count == 0)
+            {
+                ContentHost.Children.Add(new TextBlock
+                {
+                    Text = _btLoading ? Loc.T("common.loading") : Loc.T("flyout.bluetoothNoDevices"),
+                    FontFamily = UiFont,
+                    FontSize = 12.5,
+                    Foreground = MutedBrush(),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(8, 28, 8, 30),
+                });
+            }
+            else
+            {
+                var stack = new StackPanel { Margin = new Thickness(0, 0, 2, 0) };
+                bool hadConnected = false;
+                bool addedDivider = false;
+                foreach (var dev in devices)
+                {
+                    if (dev.IsConnected)
+                    {
+                        hadConnected = true;
+                    }
+                    else if (hadConnected && !addedDivider)
+                    {
+                        stack.Children.Add(new Border
+                        {
+                            Height = 1,
+                            Margin = new Thickness(6, 6, 6, 8),
+                            Background = new SolidColorBrush(_isDark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0)),
+                        });
+                        addedDivider = true;
+                    }
+                    stack.Children.Add(BuildBluetoothDeviceCard(dev));
+                }
+                ContentHost.Children.Add(new ScrollViewer
+                {
+                    Content = stack,
+                    MaxHeight = 280,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                });
+            }
+        }
+
+        var footerDock = new DockPanel();
+        var refreshBtn = BuildIconButton("\uE72C", Loc.T("common.refresh"), () =>
+        {
+            _btRefreshAnimationUntilUtc = DateTime.UtcNow.AddMilliseconds(1500);
+            _btRefreshQueued = true;
+            _btLoading = false;
+            RenderAndPosition(animateEntrance: false);
+        }, onIconCreated: icon =>
+        {
+            if (_btRefreshAnimationUntilUtc > DateTime.UtcNow)
+            {
+                var remaining = _btRefreshAnimationUntilUtc - DateTime.UtcNow;
+                icon.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
+                var rotation = new RotateTransform();
+                icon.RenderTransform = rotation;
+                rotation.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(500))
+                {
+                    RepeatBehavior = new RepeatBehavior(remaining),
+                    FillBehavior = FillBehavior.Stop,
+                });
+            }
+        });
+        DockPanel.SetDock(refreshBtn, Dock.Right);
+        footerDock.Children.Add(refreshBtn);
+        footerDock.Children.Add(BuildFooterLink(Loc.T("flyout.bluetoothMoreSettings"), () => OpenUriAndClose("ms-settings:bluetooth")));
+        FooterHost.Children.Add(footerDock);
+    }
+
+    private static string BuildBluetoothListSignature(IReadOnlyList<BluetoothDeviceInfo> list)
+    {
+        if (list.Count == 0) return string.Empty;
+        return string.Join("|", list.Select(d => $"{d.Id}:{d.Name}:{(d.IsConnected ? 1 : 0)}:{d.BatteryPercent ?? -1}"));
+    }
+
+    private UIElement BuildBluetoothDeviceCard(BluetoothDeviceInfo dev)
+    {
+        bool isConnecting = string.Equals(_btConnectingId, dev.Id, StringComparison.OrdinalIgnoreCase);
+        var hoverBg = new SolidColorBrush(_isDark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(12, 0, 0, 0));
+
+        var dock = new DockPanel { LastChildFill = true };
+
+        var icon = new TextBlock
+        {
+            Text = dev.CategoryGlyph,
+            FontFamily = FluentIconFont,
+            FontSize = 17,
+            Width = 22,
+            TextAlignment = TextAlignment.Center,
+            Foreground = dev.IsConnected ? AccentBrush() : PrimaryBrush(),
+            Opacity = dev.IsConnected ? 1.0 : 0.82,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0),
+        };
+        DockPanel.SetDock(icon, Dock.Left);
+        dock.Children.Add(icon);
+
+        var rightPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+        };
+
+        if (dev.BatteryPercent is int pct and >= 0 and <= 100)
+        {
+            var batColor = pct <= 15
+                ? Color.FromRgb(239, 68, 68)
+                : pct <= 29
+                    ? Color.FromRgb(245, 158, 11)
+                    : Color.FromRgb(52, 211, 153);
+            rightPanel.Children.Add(new TextBlock
+            {
+                Text = $"{pct}%",
+                FontFamily = UiFont,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(batColor),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 8, 0),
+            });
+        }
+
+        string statusText = isConnecting
+            ? Loc.T("flyout.bluetoothConnecting")
+            : dev.IsConnected
+                ? Loc.T("flyout.bluetoothConnected")
+                : Loc.T("flyout.bluetoothPaired");
+        var statusLabel = new TextBlock
+        {
+            Text = statusText,
+            FontFamily = UiFont,
+            FontSize = 12,
+            Foreground = (isConnecting || dev.IsConnected) ? AccentBrush() : MutedBrush(),
+            Opacity = isConnecting ? 0.88 : dev.IsConnected ? 0.90 : 0.72,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 2, 0),
+        };
+        rightPanel.Children.Add(statusLabel);
+
+        DockPanel.SetDock(rightPanel, Dock.Right);
+        dock.Children.Add(rightPanel);
+
+        dock.Children.Add(new TextBlock
+        {
+            Text = dev.Name,
+            FontFamily = UiFont,
+            FontSize = 13.5,
+            FontWeight = dev.IsConnected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = PrimaryBrush(),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 8, 6, 8),
+            Margin = new Thickness(0, 0, 0, 2),
+            Background = Brushes.Transparent,
+            Child = dock,
+        };
+
+        var btn = new Button
+        {
+            Content = border,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Cursor = isConnecting ? Cursors.Wait : Cursors.Hand,
+            Style = CleanButtonStyle,
+        };
+
+        btn.MouseEnter += (_, _) =>
+        {
+            border.Background = hoverBg;
+            if (!dev.IsConnected && !isConnecting)
+            {
+                statusLabel.Text = Loc.T("flyout.bluetoothConnect");
+                statusLabel.Foreground = AccentBrush();
+                statusLabel.Opacity = 0.95;
+            }
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            border.Background = Brushes.Transparent;
+            if (!dev.IsConnected && !isConnecting)
+            {
+                statusLabel.Text = Loc.T("flyout.bluetoothPaired");
+                statusLabel.Foreground = MutedBrush();
+                statusLabel.Opacity = 0.72;
+            }
+        };
+
+        btn.Click += (_, _) =>
+        {
+            if (isConnecting) return;
+            if (dev.IsConnected)
+            {
+                OpenUriAndClose("ms-settings:bluetooth");
+                return;
+            }
+
+            var capturedDev = dev;
+            _btConnectingId = capturedDev.Id;
+            RenderAndPosition(animateEntrance: false);
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await _controller.Bluetooth.TryConnectDeviceAsync(capturedDev);
+                }
+                finally
+                {
+                    _btConnectingId = null;
+                }
+                if (IsVisible && _currentMode == StatusFlyoutMode.Bluetooth)
+                {
+                    RenderAndPosition(animateEntrance: false);
+                }
+            });
+        };
+
+        return btn;
     }
 
     private UIElement BuildWifiNetworkCard(WifiNetworkInfo net, bool expanded)
@@ -1646,30 +2217,51 @@ public partial class StatusFlyoutWindow : Window
         }
     }
 
-    private void BeginWifiAction(string ssid, bool shouldBeConnected)
+    private void CancelWifiMonitor()
     {
-        _wifiActionPendingSsid = ssid;
-        RenderAndPosition(animateEntrance: false);
-        _ = MonitorWifiActionAsync(ssid, shouldBeConnected);
+        var cts = _wifiMonitorCts;
+        _wifiMonitorCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
     }
 
-    private async Task MonitorWifiActionAsync(string ssid, bool shouldBeConnected)
+    private void BeginWifiAction(string ssid, bool shouldBeConnected)
+    {
+        CancelWifiMonitor();
+        var cts = new CancellationTokenSource();
+        _wifiMonitorCts = cts;
+        _wifiActionPendingSsid = ssid;
+        RenderAndPosition(animateEntrance: false);
+        _ = MonitorWifiActionAsync(ssid, shouldBeConnected, cts.Token);
+    }
+
+    private async Task MonitorWifiActionAsync(string ssid, bool shouldBeConnected, CancellationToken token)
     {
         bool completed = false;
-        for (int attempt = 0; attempt < 20; attempt++)
+        try
         {
-            await Task.Delay(500);
-            _controller.SystemStatus.InvalidateNetworkCache();
-            var network = _controller.SystemStatus.GetAvailableWifiNetworks()
-                .FirstOrDefault(candidate => string.Equals(candidate.Ssid, ssid, StringComparison.OrdinalIgnoreCase));
-            if (network?.Connected == shouldBeConnected || (network is null && !shouldBeConnected))
+            for (int attempt = 0; attempt < 20; attempt++)
             {
-                completed = true;
-                break;
+                await Task.Delay(500, token);
+                _controller.SystemStatus.InvalidateNetworkCache();
+                var network = _controller.SystemStatus.GetAvailableWifiNetworks()
+                    .FirstOrDefault(candidate => string.Equals(candidate.Ssid, ssid, StringComparison.OrdinalIgnoreCase));
+                if (network?.Connected == shouldBeConnected || (network is null && !shouldBeConnected))
+                {
+                    completed = true;
+                    break;
+                }
             }
         }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
 
-        if (!string.Equals(_wifiActionPendingSsid, ssid, StringComparison.OrdinalIgnoreCase))
+        if (token.IsCancellationRequested || !string.Equals(_wifiActionPendingSsid, ssid, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -1894,53 +2486,64 @@ public partial class StatusFlyoutWindow : Window
     // ─────────────────────────────────────────────────────────────────────────
     // 3. DEDICATED VOLUME & REAL AUDIO OUTPUT DEVICE SWITCHER
     // ─────────────────────────────────────────────────────────────────────────
+    private int _slimBarSeq;
+
     private void BuildVolumePanel(SystemStatusDto sys)
     {
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var leftGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        leftGroup.Children.Add(BuildIconButton("\uE72B", Loc.T("flyout.controlCenter"), () => SwitchMode(StatusFlyoutMode.ControlCenter)));
-        leftGroup.Children.Add(new TextBlock
+        // Frameless header: "<  Sound output"
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 14),
+        };
+        var backGlyph = new TextBlock
+        {
+            Text = "\uE76B",
+            FontFamily = FluentIconFont,
+            FontSize = 13.5,
+            Foreground = PrimaryBrush(),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var backHoverBg = new SolidColorBrush(_isDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0));
+        var backBox = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(7),
+            Background = Brushes.Transparent,
+            Child = backGlyph,
+        };
+        var backBtn = new Button
+        {
+            Content = backBox,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            ToolTip = Loc.T("flyout.controlCenter"),
+            Cursor = Cursors.Hand,
+            Style = CleanButtonStyle,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        backBtn.MouseEnter += (_, _) => backBox.Background = backHoverBg;
+        backBtn.MouseLeave += (_, _) => backBox.Background = Brushes.Transparent;
+        backBtn.Click += (_, _) => SwitchMode(StatusFlyoutMode.ControlCenter);
+        header.Children.Add(backBtn);
+
+        header.Children.Add(new TextBlock
         {
             Text = Loc.T("flyout.soundOutput"),
-            Margin = new Thickness(8, 0, 0, 0),
+            Margin = new Thickness(6, 0, 0, 0),
             FontFamily = DisplayFont,
-            FontSize = 14.5,
+            FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             Foreground = PrimaryBrush(),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        header.Children.Add(leftGroup);
         ContentHost.Children.Add(header);
 
-        // Master Volume Fluent Slider
-        ContentHost.Children.Add(BuildFluentSliderRow(
-            GetVolumeGlyph(sys.Volume, sys.Muted),
-            sys.Muted ? 0 : sys.Volume,
-            onValueChanged: val =>
-            {
-                _controller.SystemStatus.SetVolume(val);
-                _controller.BroadcastSystemIfChanged(force: true);
-            },
-            onIconClick: () =>
-            {
-                _controller.SystemStatus.ToggleMute();
-                _controller.BroadcastSystemIfChanged(force: true);
-                RenderAndPosition(animateEntrance: false);
-            },
-            onChevronClick: null));
-
-        ContentHost.Children.Add(BuildDivider(new Thickness(0, 8, 0, 10)));
-
-        ContentHost.Children.Add(new TextBlock
-        {
-            Text = Loc.T("flyout.outputDevice"),
-            FontFamily = UiFont,
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = MutedBrush(),
-            Margin = new Thickness(2, 0, 0, 6),
-        });
-
+        // Top Output Devices list (frameless, no sub-header, no divider)
         var devices = _controller.SystemStatus.GetAudioOutputDevices();
         if (devices.Count == 0)
         {
@@ -1950,7 +2553,7 @@ public partial class StatusFlyoutWindow : Window
                 FontFamily = UiFont,
                 FontSize = 12,
                 Foreground = MutedBrush(),
-                Margin = new Thickness(4, 4, 4, 6),
+                Margin = new Thickness(6, 2, 4, 6),
             });
         }
         else
@@ -1963,26 +2566,453 @@ public partial class StatusFlyoutWindow : Window
             ContentHost.Children.Add(new ScrollViewer
             {
                 Content = devStack,
-                MaxHeight = 200,
+                MaxHeight = 138,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             });
         }
 
-        var footerDock = new DockPanel();
-        var rightLink = BuildFooterLink(Loc.T("flyout.soundSettings"), () => OpenUriAndClose("ms-settings:sound"));
-        DockPanel.SetDock(rightLink, Dock.Right);
-        footerDock.Children.Add(rightLink);
-        footerDock.Children.Add(BuildFooterLink(Loc.T("flyout.volumeMixer"), () => OpenUriAndClose("ms-settings:apps-volume")));
-        FooterHost.Children.Add(footerDock);
+        // Compact frameless Master Volume row (icon + slim expandable bar + plain number)
+        ContentHost.Children.Add(BuildMasterVolumeSlimRow(sys));
+
+        // Volume Mixer section heading (pure whitespace above, zero divider)
+        ContentHost.Children.Add(new TextBlock
+        {
+            Text = Loc.T("flyout.volumeMixer"),
+            FontFamily = UiFont,
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Foreground = MutedBrush(),
+            Margin = new Thickness(4, 14, 0, 10),
+        });
+
+        var sessions = _controller.SystemStatus.GetAppAudioSessions();
+        if (sessions.Count == 0)
+        {
+            ContentHost.Children.Add(new TextBlock
+            {
+                Text = Loc.T("flyout.noAudioApps"),
+                FontFamily = UiFont,
+                FontSize = 12,
+                Foreground = MutedBrush(),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(4, 10, 4, 10),
+            });
+        }
+        else
+        {
+            var mixerStack = new StackPanel();
+            foreach (var session in sessions)
+            {
+                mixerStack.Children.Add(BuildAudioSessionRow(session));
+            }
+            ContentHost.Children.Add(new ScrollViewer
+            {
+                Content = mixerStack,
+                MaxHeight = 236,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            });
+        }
+
+        // Left-aligned footer link matching reference ("More sound settings")
+        var footerText = new TextBlock
+        {
+            Text = Loc.T("flyout.soundSettings"),
+            FontFamily = UiFont,
+            FontSize = 12.5,
+            Foreground = MutedBrush(),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var footerBtn = BuildFooterPillButton(footerText, () => OpenUriAndClose("ms-settings:sound"));
+        footerBtn.MouseEnter += (_, _) => footerText.Foreground = PrimaryBrush();
+        footerBtn.MouseLeave += (_, _) => footerText.Foreground = MutedBrush();
+        FooterHost.Children.Add(footerBtn);
+    }
+
+    private UIElement BuildMasterVolumeSlimRow(SystemStatusDto sys)
+    {
+        int currentVol = sys.Volume;
+        bool currentMuted = sys.Muted;
+
+        var row = new DockPanel
+        {
+            LastChildFill = true,
+            Background = Brushes.Transparent,
+            Margin = new Thickness(4, 10, 4, 2),
+        };
+
+        var iconText = new TextBlock
+        {
+            Text = GetVolumeGlyph(currentVol, currentMuted),
+            FontFamily = FluentIconFont,
+            FontSize = 15,
+            Foreground = currentMuted ? MutedBrush() : PrimaryBrush(),
+            Opacity = currentMuted ? 0.6 : 0.92,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var iconBtn = new Button
+        {
+            Content = new Border
+            {
+                Width = 24,
+                Height = 24,
+                Background = Brushes.Transparent,
+                Child = iconText,
+            },
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 10, 0),
+            Cursor = Cursors.Hand,
+            Style = CleanButtonStyle,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(iconBtn, Dock.Left);
+        row.Children.Add(iconBtn);
+
+        var numText = new TextBlock
+        {
+            Text = $"{(currentMuted ? 0 : currentVol)}",
+            FontFamily = UiFont,
+            FontSize = 13,
+            Foreground = MutedBrush(),
+            MinWidth = 26,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 2, 0),
+        };
+        DockPanel.SetDock(numText, Dock.Right);
+        row.Children.Add(numText);
+
+        var (bar, syncBar, setExpanded) = BuildSlimExpandableBar(
+            currentVol,
+            currentMuted,
+            onValueChanged: nextVol =>
+            {
+                currentVol = nextVol;
+                if (nextVol > 0) currentMuted = false;
+                iconText.Text = GetVolumeGlyph(currentVol, currentMuted);
+                iconText.Foreground = currentMuted ? MutedBrush() : PrimaryBrush();
+                iconText.Opacity = currentMuted ? 0.6 : 0.92;
+                numText.Text = $"{(currentMuted ? 0 : currentVol)}";
+                _controller.SystemStatus.SetVolume(nextVol);
+                _controller.BroadcastSystemIfChanged(force: true);
+            });
+        row.Children.Add(bar);
+
+        iconBtn.Click += (_, _) =>
+        {
+            currentMuted = !currentMuted;
+            _controller.SystemStatus.ToggleMute();
+            _controller.BroadcastSystemIfChanged(force: true);
+            iconText.Text = GetVolumeGlyph(currentVol, currentMuted);
+            iconText.Foreground = currentMuted ? MutedBrush() : PrimaryBrush();
+            iconText.Opacity = currentMuted ? 0.6 : 0.92;
+            numText.Text = $"{(currentMuted ? 0 : currentVol)}";
+            syncBar(currentVol, currentMuted);
+        };
+
+        row.MouseEnter += (_, _) => setExpanded(true);
+        row.MouseLeave += (_, _) => setExpanded(false);
+        return row;
+    }
+
+    private UIElement BuildAudioSessionRow(AudioAppSessionInfo session)
+    {
+        int currentVol = session.VolumePercent;
+        bool currentMuted = session.IsMuted;
+
+        var row = new DockPanel
+        {
+            LastChildFill = true,
+            Background = Brushes.Transparent,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+
+        // Left: 28x28 clickable frameless app icon (click toggles mute, dims opacity)
+        UIElement iconInner;
+        ImageSource? appIcon = null;
+        if (!session.IsSystemSounds && !string.IsNullOrWhiteSpace(session.ExecutablePath))
+        {
+            var iconInfo = _controller.Icons.GetIconInfo(IntPtr.Zero, session.ExecutablePath);
+            appIcon = SertachUI.Widgets.WidgetVisualHelper.DecodeDataUrlToBitmap(iconInfo.DataUrl, 48);
+        }
+
+        if (appIcon != null)
+        {
+            var img = new Image
+            {
+                Source = appIcon,
+                Width = 28,
+                Height = 28,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            iconInner = img;
+        }
+        else
+        {
+            iconInner = new Border
+            {
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(14),
+                Background = new SolidColorBrush(_isDark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0)),
+                Child = new TextBlock
+                {
+                    Text = "\uE7F5",
+                    FontFamily = FluentIconFont,
+                    FontSize = 14,
+                    Foreground = session.IsSystemSounds ? AccentBrush() : PrimaryBrush(),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+        }
+
+        var iconVisual = new Border
+        {
+            Width = 28,
+            Height = 28,
+            Background = Brushes.Transparent,
+            Opacity = currentMuted ? 0.38 : 1.0,
+            Child = iconInner,
+        };
+        var iconBtn = new Button
+        {
+            Content = iconVisual,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0, 0, 12, 0),
+            Cursor = Cursors.Hand,
+            Style = CleanButtonStyle,
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = session.IsSystemSounds ? Loc.T("flyout.systemSounds") : session.DisplayName,
+        };
+        DockPanel.SetDock(iconBtn, Dock.Left);
+        row.Children.Add(iconBtn);
+
+        // Right: plain numeric readout (no '%' sign)
+        var numText = new TextBlock
+        {
+            Text = $"{(currentMuted ? 0 : currentVol)}",
+            FontFamily = UiFont,
+            FontSize = 13.5,
+            Foreground = MutedBrush(),
+            MinWidth = 26,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(12, 0, 2, 2),
+        };
+        DockPanel.SetDock(numText, Dock.Right);
+        row.Children.Add(numText);
+
+        // Center: App name above slim hover/drag-expanding bar
+        var centerStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var nameText = new TextBlock
+        {
+            Text = session.IsSystemSounds ? Loc.T("flyout.systemSounds") : session.DisplayName,
+            FontFamily = UiFont,
+            FontSize = 13.5,
+            FontWeight = FontWeights.Normal,
+            Foreground = PrimaryBrush(),
+            Opacity = 0.86,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 0, 2),
+        };
+        centerStack.Children.Add(nameText);
+
+        string key = session.SessionKey;
+        var (bar, syncBar, setExpanded) = BuildSlimExpandableBar(
+            currentVol,
+            currentMuted,
+            onValueChanged: nextVol =>
+            {
+                currentVol = nextVol;
+                if (nextVol > 0) currentMuted = false;
+                iconVisual.Opacity = currentMuted ? 0.38 : 1.0;
+                numText.Text = $"{(currentMuted ? 0 : currentVol)}";
+                _controller.SystemStatus.SetAppSessionVolume(key, nextVol);
+            });
+        centerStack.Children.Add(bar);
+        row.Children.Add(centerStack);
+
+        iconBtn.Click += (_, _) =>
+        {
+            currentMuted = !currentMuted;
+            _controller.SystemStatus.SetAppSessionMute(key, currentMuted);
+            iconVisual.Opacity = currentMuted ? 0.38 : 1.0;
+            numText.Text = $"{(currentMuted ? 0 : currentVol)}";
+            syncBar(currentVol, currentMuted);
+        };
+
+        row.MouseEnter += (_, _) =>
+        {
+            nameText.Opacity = 1.0;
+            setExpanded(true);
+        };
+        row.MouseLeave += (_, _) =>
+        {
+            nameText.Opacity = 0.86;
+            setExpanded(false);
+        };
+
+        return new Border
+        {
+            Padding = new Thickness(4, 4, 4, 4),
+            Background = Brushes.Transparent,
+            Child = row,
+        };
+    }
+
+    private (UIElement Element, Action<int, bool> SyncState, Action<bool> SetExpanded) BuildSlimExpandableBar(
+        int initialVolume,
+        bool initialMuted,
+        Action<int> onValueChanged)
+    {
+        int animId = ++_slimBarSeq;
+        int currentVol = Math.Clamp(initialVolume, 0, 100);
+        bool currentMuted = initialMuted;
+        bool isHovered = false;
+        bool isDragging = false;
+        double currentHeight = 4.0;
+
+        var trackFillBrush = new SolidColorBrush(_isDark ? Color.FromArgb(236, 255, 255, 255) : Color.FromArgb(228, 32, 32, 32));
+        var trackBgBrush = new SolidColorBrush(_isDark ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(38, 0, 0, 0));
+
+        var fill = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = trackFillBrush,
+            CornerRadius = new CornerRadius(2),
+            Opacity = currentMuted ? 0.35 : 1.0,
+            Width = 0,
+        };
+
+        var track = new Border
+        {
+            Height = currentHeight,
+            CornerRadius = new CornerRadius(2),
+            Background = trackBgBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            ClipToBounds = true,
+            Child = fill,
+        };
+
+        var hitGrid = new Grid
+        {
+            Height = 16,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        hitGrid.Children.Add(track);
+
+        void UpdateFillWidth()
+        {
+            double w = track.ActualWidth;
+            if (w <= 0) return;
+            double ratio = currentMuted ? 0.0 : Math.Clamp(currentVol / 100.0, 0.0, 1.0);
+            fill.Width = Math.Max(0.0, w * ratio);
+            fill.Opacity = currentMuted ? 0.35 : 1.0;
+        }
+
+        void AnimateExpansion()
+        {
+            double target = (isHovered || isDragging) ? 8.0 : 4.0;
+            SpringMotion.Animate(
+                this,
+                $"mix.h.{animId}",
+                currentHeight,
+                target,
+                SpringPreset.Snappy with { Precision = 0.05 },
+                h =>
+                {
+                    currentHeight = Math.Clamp(h, 2.0, 10.0);
+                    double r = currentHeight * 0.5;
+                    track.Height = currentHeight;
+                    track.CornerRadius = new CornerRadius(r);
+                    fill.CornerRadius = new CornerRadius(r);
+                });
+        }
+
+        void ApplyPointerPosition(System.Windows.Point pos)
+        {
+            double w = hitGrid.ActualWidth;
+            if (w <= 0) return;
+            int next = Math.Clamp((int)Math.Round(pos.X / w * 100.0), 0, 100);
+            if (next == currentVol && (!currentMuted || next == 0)) return;
+            currentVol = next;
+            if (next > 0) currentMuted = false;
+            UpdateFillWidth();
+            onValueChanged(next);
+        }
+
+        track.SizeChanged += (_, _) => UpdateFillWidth();
+
+        hitGrid.MouseLeftButtonDown += (_, e) =>
+        {
+            isDragging = true;
+            hitGrid.CaptureMouse();
+            AnimateExpansion();
+            ApplyPointerPosition(e.GetPosition(hitGrid));
+            e.Handled = true;
+        };
+        hitGrid.MouseMove += (_, e) =>
+        {
+            if (!isDragging) return;
+            ApplyPointerPosition(e.GetPosition(hitGrid));
+            e.Handled = true;
+        };
+        hitGrid.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!isDragging) return;
+            isDragging = false;
+            if (hitGrid.IsMouseCaptured) hitGrid.ReleaseMouseCapture();
+            AnimateExpansion();
+            e.Handled = true;
+        };
+        hitGrid.LostMouseCapture += (_, _) =>
+        {
+            if (!isDragging) return;
+            isDragging = false;
+            AnimateExpansion();
+        };
+        hitGrid.MouseWheel += (_, e) =>
+        {
+            int delta = e.Delta > 0 ? 4 : -4;
+            int next = Math.Clamp((currentMuted ? 0 : currentVol) + delta, 0, 100);
+            currentVol = next;
+            if (next > 0) currentMuted = false;
+            UpdateFillWidth();
+            onValueChanged(next);
+            e.Handled = true;
+        };
+
+        void SyncState(int vol, bool muted)
+        {
+            currentVol = Math.Clamp(vol, 0, 100);
+            currentMuted = muted;
+            UpdateFillWidth();
+        }
+
+        void SetExpanded(bool expanded)
+        {
+            isHovered = expanded;
+            AnimateExpansion();
+        }
+
+        return (hitGrid, SyncState, SetExpanded);
     }
 
     private UIElement BuildAudioDeviceRow(AudioOutputDeviceInfo dev)
     {
-        var idleBg = dev.IsDefault
-            ? new SolidColorBrush(_isDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0))
-            : Brushes.Transparent;
-        var hoverBg = new SolidColorBrush(_isDark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0));
+        var hoverBg = new SolidColorBrush(_isDark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(12, 0, 0, 0));
 
         bool isHeadphone = dev.Name.Contains("Head", StringComparison.OrdinalIgnoreCase)
             || dev.Name.Contains("Kulak", StringComparison.OrdinalIgnoreCase)
@@ -1992,51 +3022,41 @@ public partial class StatusFlyoutWindow : Window
 
         var dock = new DockPanel { LastChildFill = true };
 
-        // Left active accent indicator bar (Windows 11 Fluent selection pill)
-        var accentBar = new Border
-        {
-            Width = 3,
-            Height = 16,
-            CornerRadius = new CornerRadius(1.5),
-            Margin = new Thickness(0, 0, 8, 0),
-            Background = dev.IsDefault ? AccentBrush() : Brushes.Transparent,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        DockPanel.SetDock(accentBar, Dock.Left);
-        dock.Children.Add(accentBar);
-
         var devIcon = new TextBlock
         {
             Text = isHeadphone ? "\uE7F6" : "\uE7F5",
             FontFamily = FluentIconFont,
-            FontSize = 15,
+            FontSize = 17,
+            Width = 22,
+            TextAlignment = TextAlignment.Center,
             Foreground = dev.IsDefault ? AccentBrush() : PrimaryBrush(),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0),
+            Margin = new Thickness(0, 0, 12, 0),
         };
         DockPanel.SetDock(devIcon, Dock.Left);
         dock.Children.Add(devIcon);
 
         if (dev.IsDefault)
         {
-            var check = new TextBlock
+            var inUseLabel = new TextBlock
             {
-                Text = "\uE73E",
-                FontFamily = FluentIconFont,
+                Text = Loc.T("flyout.inUse"),
+                FontFamily = UiFont,
                 FontSize = 12,
                 Foreground = AccentBrush(),
+                Opacity = 0.88,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0),
+                Margin = new Thickness(10, 0, 2, 0),
             };
-            DockPanel.SetDock(check, Dock.Right);
-            dock.Children.Add(check);
+            DockPanel.SetDock(inUseLabel, Dock.Right);
+            dock.Children.Add(inUseLabel);
         }
 
         dock.Children.Add(new TextBlock
         {
             Text = dev.Name,
             FontFamily = UiFont,
-            FontSize = 12.5,
+            FontSize = 13.5,
             FontWeight = dev.IsDefault ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = PrimaryBrush(),
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -2045,10 +3065,10 @@ public partial class StatusFlyoutWindow : Window
 
         var border = new Border
         {
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(6, 8, 10, 8),
-            Margin = new Thickness(0, 0, 0, 3),
-            Background = idleBg,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 7, 6, 7),
+            Margin = new Thickness(0, 0, 0, 2),
+            Background = Brushes.Transparent,
             Child = dock,
         };
 
@@ -2062,8 +3082,8 @@ public partial class StatusFlyoutWindow : Window
             Cursor = Cursors.Hand,
             Style = CleanButtonStyle,
         };
-        btn.MouseEnter += (_, _) => { if (!dev.IsDefault) border.Background = hoverBg; };
-        btn.MouseLeave += (_, _) => border.Background = idleBg;
+        btn.MouseEnter += (_, _) => border.Background = hoverBg;
+        btn.MouseLeave += (_, _) => border.Background = Brushes.Transparent;
         btn.Click += (_, _) =>
         {
             if (!dev.IsDefault && _controller.SystemStatus.SetDefaultAudioOutputDevice(dev.Id))
@@ -3330,7 +4350,11 @@ public partial class StatusFlyoutWindow : Window
         }
         else
         {
-            var grid = new WrapPanel { Orientation = Orientation.Horizontal };
+            var grid = new System.Windows.Controls.Primitives.UniformGrid
+            {
+                Columns = 6,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
             TrayAppEntry? selectedApp = null;
 
             foreach (var app in apps)
@@ -3419,9 +4443,9 @@ public partial class StatusFlyoutWindow : Window
 
         var tile = new Border
         {
-            Width = 40,
             Height = 38,
             Margin = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(6),
             Background = idleBg,
             BorderThickness = new Thickness(1),
@@ -3835,7 +4859,7 @@ public partial class StatusFlyoutWindow : Window
 
         if (onChevronClick != null)
         {
-            var chevBtn = BuildIconButton("\uE76C", "Çıkış aygıtı seç", onChevronClick, marginLeft: 4);
+            var chevBtn = BuildIconButton("\uE76C", Loc.T("audio.selectOutput"), onChevronClick, marginLeft: 4);
             DockPanel.SetDock(chevBtn, Dock.Right);
             dock.Children.Add(chevBtn);
         }
@@ -3861,7 +4885,7 @@ public partial class StatusFlyoutWindow : Window
         dock.Children.Add(pctText);
 
         UIElement leftIcon = onIconClick != null
-            ? BuildIconButton(glyph, "Sessize al / aç", onIconClick)
+            ? BuildIconButton(glyph, Loc.T("audio.muteToggle"), onIconClick)
             : new Border
             {
                 Width = 30,
@@ -4033,9 +5057,23 @@ public partial class StatusFlyoutWindow : Window
     private void SwitchMode(StatusFlyoutMode next)
     {
         bool captureOk = IsVisible && !_isClosing && CaptureOutgoingSnapshot();
+        if (IsVisible && !_isClosing)
+        {
+            _pendingPrevFrameW = RootSurface.ActualWidth > 40 ? RootSurface.ActualWidth : RootSurface.Width;
+            _pendingPrevFrameH = RootSurface.ActualHeight > 40 ? RootSurface.ActualHeight : 0;
+        }
+        else
+        {
+            _pendingPrevFrameW = 0;
+            _pendingPrevFrameH = 0;
+        }
         if (_currentMode == StatusFlyoutMode.Wifi && next != StatusFlyoutMode.Wifi)
         {
             ClearWifiPassword();
+        }
+        if (next == StatusFlyoutMode.Bluetooth)
+        {
+            _btRefreshQueued = true;
         }
         StatusFlyoutMode prev = _currentMode;
         if (prev == StatusFlyoutMode.ControlCenter && next != StatusFlyoutMode.ControlCenter)
@@ -4112,10 +5150,21 @@ public partial class StatusFlyoutWindow : Window
         new(_isDark ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(142, 24, 24, 24));
 
     private SolidColorBrush AccentBrush() =>
-        new(_isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192));
+        _controller.TryGetWallpaperAccent(_isDark, out var acc)
+            ? new SolidColorBrush(acc)
+            : new(_isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192));
 
-    private SolidColorBrush AccentHoverBrush() =>
-        new(_isDark ? Color.FromRgb(122, 214, 255) : Color.FromRgb(22, 122, 214));
+    private SolidColorBrush AccentHoverBrush()
+    {
+        if (_controller.TryGetWallpaperAccent(_isDark, out var acc))
+        {
+            return new SolidColorBrush(Color.FromRgb(
+                (byte)Math.Min(255, acc.R + 24),
+                (byte)Math.Min(255, acc.G + 20),
+                (byte)Math.Min(255, acc.B + 16)));
+        }
+        return new(_isDark ? Color.FromRgb(122, 214, 255) : Color.FromRgb(22, 122, 214));
+    }
 
     private void ApplyBrightnessThrottled(int val)
     {
@@ -4134,26 +5183,47 @@ public partial class StatusFlyoutWindow : Window
 
     private void ApplySurfaceTheme(bool isDark)
     {
+        var wp = _controller.GetActiveWallpaperPalette();
+        if (_controller.TryGetWallpaperShellGradient(isDark, out var wpGrad))
+        {
+            RootSurface.Background = wpGrad;
+        }
+        else
+        {
+            var fallback = new LinearGradientBrush(
+                isDark
+                    ? new GradientStopCollection
+                    {
+                        new(Color.FromArgb(0xFC, 0x18, 0x19, 0x1D), 0.00),
+                        new(Color.FromArgb(0xFA, 0x1F, 0x20, 0x24), 0.55),
+                        new(Color.FromArgb(0xF6, 0x29, 0x2A, 0x30), 1.00),
+                    }
+                    : new GradientStopCollection
+                    {
+                        new(Color.FromArgb(0xFC, 0xF4, 0xF5, 0xF8), 0.00),
+                        new(Color.FromArgb(0xFA, 0xEC, 0xEE, 0xF2), 0.55),
+                        new(Color.FromArgb(0xF7, 0xE3, 0xE6, 0xEC), 1.00),
+                    },
+                new System.Windows.Point(0, 0),
+                new System.Windows.Point(0, 1));
+            fallback.Freeze();
+            RootSurface.Background = fallback;
+        }
+
         if (isDark)
         {
-            var cardBg = new SolidColorBrush(Color.FromArgb(236, 31, 32, 36));
-            RootSurface.Background = cardBg;
-            FlyoutShadow.Background = cardBg;
             RootSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(38, 255, 255, 255));
-            FooterSurface.Background = new SolidColorBrush(Color.FromArgb(242, 24, 25, 29));
+            FooterSurface.Background = new SolidColorBrush(wp?.GlassFooterDark ?? Color.FromArgb(242, 24, 25, 29));
             FooterSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255));
-            FlyoutShadowEffect.Opacity = 0.50;
+            FlyoutShadowLayer.Opacity = 1.0;
             GlassSheenOverlay.Opacity = 1.0;
         }
         else
         {
-            var cardBg = new SolidColorBrush(Color.FromArgb(244, 244, 245, 248));
-            RootSurface.Background = cardBg;
-            FlyoutShadow.Background = cardBg;
             RootSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(34, 0, 0, 0));
-            FooterSurface.Background = new SolidColorBrush(Color.FromArgb(246, 234, 237, 241));
+            FooterSurface.Background = new SolidColorBrush(wp?.GlassFooterLight ?? Color.FromArgb(246, 234, 237, 241));
             FooterSurface.BorderBrush = new SolidColorBrush(Color.FromArgb(18, 0, 0, 0));
-            FlyoutShadowEffect.Opacity = 0.22;
+            FlyoutShadowLayer.Opacity = 0.45;
             GlassSheenOverlay.Opacity = 0.35;
         }
     }

@@ -51,7 +51,9 @@ public partial class SettingsWindow
             BuildAltTabRow(),
             BuildLauncherRow(),
             BuildStartMenuRow(),
-            BuildPhoneCompanionRow()));
+            BuildPhoneCompanionRow(),
+            BuildClipboardHistoryRow(),
+            BuildClipboardWinVRow()));
 
         // Emergency Recovery
         AddSectionHeading(Loc.T("settings.recovery.section"));
@@ -232,6 +234,41 @@ public partial class SettingsWindow
             }));
     }
 
+    private FrameworkElement BuildClipboardHistoryRow()
+    {
+        bool enabled = _controller.PinnedStore.Settings.ClipboardHistoryEnabled;
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var clearBtn = CreateButton(Loc.T("clipboard.clearUnpinned"), ButtonVariant.Secondary, () =>
+        {
+            _controller.ClipboardStash.ClearUnpinned();
+        });
+        clearBtn.Margin = new Thickness(0, 0, 10, 0);
+        actions.Children.Add(clearBtn);
+        actions.Children.Add(CreateToggleControl(enabled, nextVal =>
+        {
+            _controller.SetClipboardHistoryEnabled(nextVal);
+        }));
+
+        return CreateSettingRow(
+            "\uE77F",
+            Loc.T("settings.clipboard.historyTitle"),
+            Loc.T("settings.clipboard.historySubtitle"),
+            actions);
+    }
+
+    private FrameworkElement BuildClipboardWinVRow()
+    {
+        bool enabled = _controller.PinnedStore.Settings.ClipboardWinVEnabled;
+        return CreateSettingRow(
+            "\uE8C8",
+            Loc.T("settings.clipboard.winVTitle"),
+            Loc.T("settings.clipboard.winVSubtitle"),
+            CreateToggleControl(enabled, nextVal =>
+            {
+                _controller.SetClipboardWinVEnabled(nextVal);
+            }));
+    }
+
     private FrameworkElement BuildRecoveryRow()
     {
         var kbdPill = new Border
@@ -305,6 +342,8 @@ public partial class SettingsWindow
                 _controller.SetTargetMonitor(selectedDevice);
                 RefreshView();
             }));
+        PageContentHost.Children.Add(new Border { Height = 8 });
+        PageContentHost.Children.Add(BuildPopupsFollowCursorRow());
 
         // Layout Mode (Standard vs Inverted wireframes)
         AddSectionHeading(Loc.T("settings.layout.section"));
@@ -412,7 +451,8 @@ public partial class SettingsWindow
 
         PageContentHost.Children.Add(CreateSettingsGroup(
             rowsHaveIcons: true,
-            BuildMagnificationRow()));
+            BuildMagnificationRow(),
+            BuildWallpaperTintRow()));
     }
 
     private FrameworkElement BuildMagnificationRow()
@@ -424,6 +464,30 @@ public partial class SettingsWindow
             CreateToggleControl(_controller.PinnedStore.Settings.DockMagnification, nextVal =>
             {
                 _controller.SetDockMagnification(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildPopupsFollowCursorRow()
+    {
+        return CreateSettingRow(
+            "\uE7F4",
+            Loc.T("settings.monitor.followCursorTitle"),
+            Loc.T("settings.monitor.followCursorDesc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor, nextVal =>
+            {
+                _controller.SetPopupsFollowCursorMonitor(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildWallpaperTintRow()
+    {
+        return CreateSettingRow(
+            "\uE790",
+            Loc.T("settings.wallpaperTint.title"),
+            Loc.T("settings.wallpaperTint.desc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.WallpaperTintEnabled, nextVal =>
+            {
+                _controller.SetWallpaperTintEnabled(nextVal);
             }));
     }
 
@@ -474,6 +538,13 @@ public partial class SettingsWindow
                     RefreshView();
                 })));
 
+        // Bar & Dock Size
+        AddSectionHeading(Loc.T("settings.size.section"));
+        PageContentHost.Children.Add(CreateSettingsGroup(
+            rowsHaveIcons: true,
+            BuildTopBarSizeRow(),
+            BuildDockSizeRow()));
+
         // Desktop Surface toggles
         AddSectionHeading(Loc.T("settings.desktop.section"));
         PageContentHost.Children.Add(CreateSettingsGroup(
@@ -498,6 +569,50 @@ public partial class SettingsWindow
         PageContentHost.Children.Add(CreateSettingsGroup(
             rowsHaveIcons: true,
             BuildDesktopArrangementRow()));
+    }
+
+    private FrameworkElement BuildTopBarSizeRow()
+    {
+        string current = AppBarManager.NormalizeSizePreset(_controller.PinnedStore.Settings.TopBarSize);
+        return CreateSettingRow(
+            "\uE75B",
+            Loc.T("settings.size.topBarTitle"),
+            Loc.T("settings.size.topBarDesc"),
+            CreateSegmentedControl(
+                new[]
+                {
+                    ("small", Loc.T("settings.size.small")),
+                    ("medium", Loc.T("settings.size.medium")),
+                    ("large", Loc.T("settings.size.large")),
+                },
+                current,
+                next =>
+                {
+                    _controller.SetTopBarSize(next);
+                    RefreshView();
+                }));
+    }
+
+    private FrameworkElement BuildDockSizeRow()
+    {
+        string current = AppBarManager.NormalizeSizePreset(_controller.PinnedStore.Settings.DockSize);
+        return CreateSettingRow(
+            "\uE74C",
+            Loc.T("settings.size.dockTitle"),
+            Loc.T("settings.size.dockDesc"),
+            CreateSegmentedControl(
+                new[]
+                {
+                    ("small", Loc.T("settings.size.small")),
+                    ("medium", Loc.T("settings.size.medium")),
+                    ("large", Loc.T("settings.size.large")),
+                },
+                current,
+                next =>
+                {
+                    _controller.SetDockSize(next);
+                    RefreshView();
+                }));
     }
 
     private FrameworkElement BuildDesktopIconsRow()
@@ -530,7 +645,7 @@ public partial class SettingsWindow
         int activeCount = _controller.PinnedStore.Settings.ActiveWidgets?.Count ?? 5;
         return CreateSettingRow(
             "\uE74C",
-            Loc.T("settings.widgets.libraryTitle", activeCount, 24),
+            Loc.T("settings.widgets.libraryTitle", activeCount, SertachUI.Widgets.WidgetLayoutEngine.AllCatalog.Count),
             Loc.T("settings.widgets.libraryDesc"),
             CreateButton(
                 Loc.T("settings.widgets.openLibraryBtn"),
@@ -698,7 +813,8 @@ public partial class SettingsWindow
             rowsHaveIcons: true,
             BuildIslandDownloadsRow(),
             BuildIslandTimerRow(),
-            BuildIslandOtpRow()));
+            BuildIslandOtpRow(),
+            BuildIslandScreenshotsRow()));
     }
 
     private FrameworkElement BuildIslandMasterRow()
@@ -749,6 +865,18 @@ public partial class SettingsWindow
             }));
     }
 
+    private FrameworkElement BuildIslandScreenshotsRow()
+    {
+        return CreateSettingRow(
+            "\uE722",
+            Loc.T("settings.live.screenshotsTitle"),
+            Loc.T("settings.live.screenshotsDesc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.IslandLiveScreenshots, nextVal =>
+            {
+                _controller.UpdateIslandHudSettings(s => s.IslandLiveScreenshots = nextVal);
+            }));
+    }
+
     private FrameworkElement BuildIslandOtpRow()
     {
         var shortcuts = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
@@ -784,6 +912,107 @@ public partial class SettingsWindow
             }),
             belowContent: shortcuts,
             allowVerticalCenter: false);
+    }
+
+    private FrameworkElement BuildAutoUpdateRow()
+    {
+        return CreateSettingRow(
+            "\uE895",
+            Loc.T("settings.updates.autoTitle"),
+            Loc.T("settings.updates.autoDesc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.AutoCheckUpdates, nextVal =>
+            {
+                _controller.SetAutoCheckUpdates(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildUpdateStatusRow()
+    {
+        var updater = _controller.Updater;
+        bool busy = updater.State is AppUpdateState.Checking or AppUpdateState.Downloading or AppUpdateState.Verifying or AppUpdateState.Applying;
+
+        string statusDesc = updater.State switch
+        {
+            AppUpdateState.Checking => Loc.T("settings.updates.checking"),
+            AppUpdateState.UpToDate => Loc.T("settings.updates.upToDate", AppUpdateService.CurrentVersion.ToString(3)),
+            AppUpdateState.UpdateAvailable when updater.AvailableUpdate != null =>
+                Loc.T("settings.updates.availableTitle", updater.AvailableUpdate.Version.ToString(3)),
+            AppUpdateState.Downloading => Loc.T("settings.updates.downloading", updater.DownloadPercent),
+            AppUpdateState.Verifying => Loc.T("settings.updates.verifying"),
+            AppUpdateState.Applying => Loc.T("settings.updates.restarting"),
+            AppUpdateState.Error => Loc.T(updater.ErrorMessageKey ?? "settings.updates.failed"),
+            _ => AppUpdateService.CurrentVersionText,
+        };
+
+        var checkBtn = CreateButton(
+            Loc.T("settings.updates.checkBtn"),
+            ButtonVariant.Secondary,
+            () => _ = updater.CheckForUpdatesAsync(manual: true));
+        checkBtn.IsEnabled = !busy;
+        checkBtn.Opacity = busy ? 0.55 : 1.0;
+
+        StackPanel? below = null;
+        var available = updater.AvailableUpdate;
+        if (available != null && updater.State is AppUpdateState.UpdateAvailable or AppUpdateState.Error)
+        {
+            below = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            if (!string.IsNullOrWhiteSpace(available.ReleaseNotes))
+            {
+                string trimmedNotes = available.ReleaseNotes.Length > 1200
+                    ? available.ReleaseNotes[..1200] + "…"
+                    : available.ReleaseNotes;
+                below.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(10, 8, 10, 8),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Background = new SolidColorBrush(_isDark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0)),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = SurfaceBorderBrush(),
+                    Child = new ScrollViewer
+                    {
+                        MaxHeight = 120,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        Content = new TextBlock
+                        {
+                            Text = $"{Loc.T("settings.updates.releaseNotes")}\n\n{trimmedNotes}",
+                            FontFamily = UiFont,
+                            FontSize = 11.5,
+                            TextWrapping = TextWrapping.Wrap,
+                            Foreground = SecondaryBrush(),
+                        },
+                    },
+                });
+            }
+
+            var actions = new WrapPanel();
+            if (!string.IsNullOrWhiteSpace(available.DownloadUrl))
+            {
+                actions.Children.Add(CreateButton(
+                    Loc.T("settings.updates.downloadInstallBtn"),
+                    ButtonVariant.Primary,
+                    () => _ = _controller.DownloadAndApplyUpdateAsync(),
+                    margin: new Thickness(0, 0, 8, 0)));
+            }
+            if (!string.IsNullOrWhiteSpace(available.HtmlUrl))
+            {
+                actions.Children.Add(CreateButton(
+                    "GitHub",
+                    ButtonVariant.Secondary,
+                    () => OpenShellTargetSafe(available.HtmlUrl)));
+            }
+            below.Children.Add(actions);
+        }
+
+        return CreateSettingRow(
+            "\uE777",
+            available != null
+                ? Loc.T("settings.updates.availableTitle", available.Version.ToString(3))
+                : Loc.T("settings.updates.section"),
+            statusDesc,
+            checkBtn,
+            belowContent: below,
+            allowVerticalCenter: below == null);
     }
 
     private static bool OpenShellTargetSafe(string uri)
@@ -894,6 +1123,16 @@ public partial class SettingsWindow
             Child = identityDock,
         });
 
+        // In-app GitHub Releases updater (automatically hidden inside MSIX/Microsoft Store packages)
+        if (!AppUpdateService.IsRunningAsPackagedMsix)
+        {
+            AddSectionHeading(Loc.T("settings.updates.section"));
+            PageContentHost.Children.Add(CreateSettingsGroup(
+                rowsHaveIcons: true,
+                BuildAutoUpdateRow(),
+                BuildUpdateStatusRow()));
+        }
+
         // Quiet single-row tabular telemetry strip (no 4 separate AI metric cards)
         AddSectionHeading(Loc.T("settings.about.liveSection"));
         var stripGrid = new Grid();
@@ -965,7 +1204,15 @@ public partial class SettingsWindow
             rowsHaveIcons: true,
             BuildDiagnosticPathRow("\uE8B7", Loc.T("settings.about.configDir"), _controller.PinnedStore.DataDirectory),
             BuildDiagnosticPathRow("\uE774", Loc.T("settings.about.localesDir"), Loc.UserLocalesDirectory),
-            BuildDiagnosticPathRow("\uE9F9", Loc.T("settings.about.logFile"), ShellLogger.LogFilePath)));
+            BuildDiagnosticPathRow("\uE9F9", Loc.T("settings.about.logFile"), ShellLogger.LogFilePath),
+            CreateSettingRow(
+                "\uE894",
+                Loc.T("settings.about.onboardingTitle"),
+                Loc.T("settings.about.onboardingDesc"),
+                CreateButton(
+                    Loc.T("settings.about.onboardingBtn"),
+                    ButtonVariant.Secondary,
+                    () => _controller.OpenOnboardingWindow()))));
     }
 
     private FrameworkElement BuildDiagnosticPathRow(string glyph, string label, string path)
@@ -1011,6 +1258,8 @@ public partial class SettingsWindow
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.launcher.title"), Loc.T("settings.launcher.subtitle"), "spotlight raycast search launcher arama alt space başlat", BuildLauncherRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.startMenu.title"), Loc.T("settings.startMenu.subtitle"), "start menu başlat menüsü windows win key", BuildStartMenuRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.phoneCompanion.title"), Loc.T("settings.phoneCompanion.subtitle"), "phone link telefon bağlantısı android iphone companion", BuildPhoneCompanionRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.clipboard.historyTitle"), Loc.T("settings.clipboard.historySubtitle"), "clipboard pano geçmiş history copy paste", BuildClipboardHistoryRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.clipboard.winVTitle"), Loc.T("settings.clipboard.winVSubtitle"), "clipboard win+v win v pano shortcut", BuildClipboardWinVRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.recovery.title"), Loc.T("settings.recovery.subtitle"), "recovery exit restore kurtarma ctrl alt shift r", BuildRecoveryRow),
 
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.title"), Loc.T("settings.monitor.subtitle"), "monitor display screen ekran dpi", () =>
@@ -1034,10 +1283,14 @@ public partial class SettingsWindow
                 CreateSettingRow("\uE71D", Loc.T("settings.icons.section"), Loc.T("settings.appearance.subtitle"),
                     CreateButton(Loc.T("common.open"), ButtonVariant.Secondary, () => SelectTab((int)SettingsTab.Appearance)))),
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.magnification.title"), Loc.T("settings.magnification.subtitle"), "magnification zoom büyütme dock", BuildMagnificationRow),
+            new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.wallpaperTint.title"), Loc.T("settings.wallpaperTint.desc"), "wallpaper palette tint color accent duvar kağıdı renk uyum", BuildWallpaperTintRow),
+            new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.followCursorTitle"), Loc.T("settings.monitor.followCursorDesc"), "monitor cursor follow multi display ekran imleç takip", BuildPopupsFollowCursorRow),
 
             new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.dockMode.section"), Loc.T("settings.dockMode.intelliDesc"), "dock intellihide autohide always gizle", () =>
                 CreateSettingRow("\uE740", Loc.T("settings.dockMode.section"), Loc.T("settings.dockDesktop.subtitle"),
                     CreateButton(Loc.T("common.open"), ButtonVariant.Secondary, () => SelectTab((int)SettingsTab.DockDesktop)))),
+            new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.size.topBarTitle"), Loc.T("settings.size.topBarDesc"), "size boyut küçük orta büyük small medium large topbar status bar durum çubuğu", BuildTopBarSizeRow),
+            new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.size.dockTitle"), Loc.T("settings.size.dockDesc"), "size boyut küçük orta büyük small medium large dock icon ikon", BuildDockSizeRow),
             new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.desktop.iconsTitle"), Loc.T("settings.desktop.iconsDesc"), "desktop icons masaüstü ikon", BuildDesktopIconsRow),
             new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.desktop.widgetsTitle"), Loc.T("settings.desktop.widgetsDesc"), "widgets masaüstü", BuildDesktopWidgetsRow),
             new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.widgets.openLibraryBtn"), Loc.T("settings.widgets.libraryDesc"), "widget gallery library kütüphane", BuildWidgetLibraryRow),
@@ -1062,6 +1315,7 @@ public partial class SettingsWindow
             new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.downloadsTitle"), Loc.T("settings.live.downloadsDesc"), "download indirme live", BuildIslandDownloadsRow),
             new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.timerTitle"), Loc.T("settings.live.timerDesc"), "timer pomodoro zamanlayıcı sayaç", BuildIslandTimerRow),
             new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.otpTitle"), Loc.T("settings.live.otpDesc"), "otp 2fa login code doğrulama giriş kod", BuildIslandOtpRow),
+            new(SettingsTab.DynamicIsland, Loc.T("settings.tab.dynamicIsland"), Loc.T("settings.live.screenshotsTitle"), Loc.T("settings.live.screenshotsDesc"), "screenshot snip markup annotate ekran görüntüsü çizim", BuildIslandScreenshotsRow),
 
             new(SettingsTab.About, Loc.T("settings.tab.about"), Loc.T("settings.about.configDir"), _controller.PinnedStore.DataDirectory, "config settings folder ayar klasör", () =>
                 BuildDiagnosticPathRow("\uE8B7", Loc.T("settings.about.configDir"), _controller.PinnedStore.DataDirectory)),
@@ -1070,6 +1324,10 @@ public partial class SettingsWindow
             new(SettingsTab.About, Loc.T("settings.tab.about"), Loc.T("settings.about.logFile"), ShellLogger.LogFilePath, "log file günlük diagnostics", () =>
                 BuildDiagnosticPathRow("\uE9F9", Loc.T("settings.about.logFile"), ShellLogger.LogFilePath)),
         };
+        if (!AppUpdateService.IsRunningAsPackagedMsix)
+        {
+            entries.Add(new(SettingsTab.About, Loc.T("settings.tab.about"), Loc.T("settings.updates.autoTitle"), Loc.T("settings.updates.autoDesc"), "update release github version güncelleme sürüm", BuildAutoUpdateRow));
+        }
 
         var compare = Loc.Culture.CompareInfo;
         var matches = entries

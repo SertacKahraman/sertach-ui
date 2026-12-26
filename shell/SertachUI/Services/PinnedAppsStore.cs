@@ -21,6 +21,7 @@ internal sealed class PinnedAppsStore
     private readonly string _settingsPath;
 
     public string DataDirectory => _dataDir;
+    public bool IsFirstRun { get; private set; }
     public List<PinnedAppRecord> PinnedApps { get; private set; } = new();
     public ShellSettingsDto Settings { get; private set; } = new();
 
@@ -48,6 +49,11 @@ internal sealed class PinnedAppsStore
             {
                 Settings = new ShellSettingsDto();
             }
+        }
+        else
+        {
+            IsFirstRun = true;
+            Settings = new ShellSettingsDto { HasCompletedOnboarding = false };
         }
 
         if (File.Exists(_pinnedPath))

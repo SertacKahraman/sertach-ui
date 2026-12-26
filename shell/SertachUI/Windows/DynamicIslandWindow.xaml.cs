@@ -10,6 +10,8 @@ using System.Windows.Threading;
 using SertachUI.Models;
 using SertachUI.Native;
 using SertachUI.Services;
+using Color = System.Windows.Media.Color;
+using Point = System.Windows.Point;
 
 namespace SertachUI.Windows;
 
@@ -60,6 +62,7 @@ public partial class DynamicIslandWindow : Window
     private const double ExpandedHeight = 178;
 
     private readonly DispatcherTimer _hoverCheckTimer;
+    private IntPtr _hwnd;
 
     private DateTime? _cursorLeftSinceUtc;
     private DateTime _lastTimelineSyncUtc = DateTime.UtcNow;
@@ -78,6 +81,13 @@ public partial class DynamicIslandWindow : Window
     private bool _isExpanded;
     private bool _isFullscreenHidden;
     private bool _isInverted;
+    private string _themeMode = "adaptive";
+    private bool _isLightTheme;
+    private bool _radiusInitialized;
+    private double _animRtl;
+    private double _animRtr;
+    private double _animRbr;
+    private double _animRbl;
     private byte[]? _lastArtBytes;
     private byte[]? _lastSiteIconBytes;
 
@@ -93,6 +103,7 @@ public partial class DynamicIslandWindow : Window
     public event Action<bool>? ExpandedStateChanged;
 
     public bool IsExpanded => _isExpanded;
+    public IntPtr WindowHandle => _hwnd;
 
     public DynamicIslandWindow()
     {
@@ -100,15 +111,27 @@ public partial class DynamicIslandWindow : Window
 
         SourceInitialized += (_, _) =>
         {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            long ex = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
+            _hwnd = new WindowInteropHelper(this).Handle;
+            long ex = Win32Native.GetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
             long baseEx = ex | Win32Native.WS_EX_TOOLWINDOW | Win32Native.WS_EX_NOACTIVATE;
-            if (!HasAnyExpandableActivity && !_hudActive && !_otpActive) baseEx |= Win32Native.WS_EX_TRANSPARENT;
-            Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(baseEx));
+            Win32Native.SetWindowLongPtr(_hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(baseEx));
         };
 
         InitializeHud();
         InitializeOtp();
+        InitializeScreenshot();
+        InitializeStash();
+        Closed += (_, _) =>
+        {
+            _hoverCheckTimer?.Stop();
+            _hudDismissTimer.Stop();
+            _otpDismissTimer.Stop();
+            _shotDismissTimer.Stop();
+            _stashDragLeaveTimer?.Stop();
+            SpringMotion.CancelByOwner(_otpSpringOwner);
+            SpringMotion.CancelByOwner(_shotSpringOwner);
+            SpringMotion.CancelByOwner(this);
+        };
 
         _hoverCheckTimer = new DispatcherTimer
         {
@@ -126,6 +149,130 @@ public partial class DynamicIslandWindow : Window
                 RenderTimelineVisual(livePos, _durationSeconds);
             }
         };
+    }
+
+    private Color IslandInk(byte darkAlpha = 0xF5, byte lightAlpha = 0xF0) =>
+        _isLightTheme ? Color.FromArgb(lightAlpha, 15, 23, 42) : Color.FromArgb(darkAlpha, 255, 255, 255);
+
+    private Color IslandGlass(byte darkAlpha = 0x20, byte lightAlpha = 0x14) =>
+        _isLightTheme ? Color.FromArgb(lightAlpha, 15, 23, 42) : Color.FromArgb(darkAlpha, 255, 255, 255);
+
+    private Color IslandCutoutColor => _isLightTheme
+        ? Color.FromArgb(0xF6, 0xF6, 0xF8, 0xFB)
+        : (string.Equals(_themeMode, "dark", StringComparison.OrdinalIgnoreCase)
+            ? Color.FromArgb(0xFA, 0x11, 0x15, 0x20)
+            : Color.FromArgb(0xFA, 0x0B, 0x0C, 0x0E));
+
+    private Color IslandAccentAmber => _isLightTheme ? Color.FromRgb(0xD9, 0x77, 0x06) : Color.FromRgb(0xFF, 0xD6, 0x8A);
+    private Color IslandAccentSky => _isLightTheme ? Color.FromRgb(0x02, 0x84, 0xC7) : Color.FromRgb(0x38, 0xBD, 0xF8);
+    private Color IslandAccentSkyHover => _isLightTheme ? Color.FromRgb(0x03, 0x69, 0xA1) : Color.FromRgb(0x60, 0xCE, 0xFC);
+    private Color IslandAccentOnSky => _isLightTheme ? Colors.White : Color.FromRgb(0x0A, 0x14, 0x1C);
+
+    public void ApplyTheme(string? themeMode)
+    {
+        string normalized = (themeMode ?? "adaptive").Trim().ToLowerInvariant();
+        if (normalized is not ("light" or "dark" or "scrim" or "adaptive")) normalized = "adaptive";
+        _themeMode = normalized;
+        _isLightTheme = normalized == "light";
+
+        static SolidColorBrush Frozen(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        if (_isLightTheme)
+        {
+            var satin = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x45, 0xFF, 0xFF, 0xFF), 0.0),
+                    new(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.45),
+                    new(Color.FromArgb(0x10, 0x0F, 0x17, 0x2A), 1.0),
+                })
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+            };
+            satin.Freeze();
+
+            Resources["IslandBgBrush"] = Frozen(Color.FromArgb(0xF6, 0xF5, 0xF7, 0xFB));
+            Resources["IslandBackdropBrush"] = Frozen(Color.FromArgb(0xF6, 0xF6, 0xF8, 0xFB));
+            Resources["IslandBorderBrush"] = Frozen(Color.FromArgb(0x24, 0x0F, 0x17, 0x2A));
+            Resources["IslandSatinOverlay"] = satin;
+            Resources["IslandFgPrimary"] = Frozen(Color.FromArgb(0xF0, 0x0F, 0x17, 0x2A));
+            Resources["IslandFgSecondary"] = Frozen(Color.FromArgb(0xAE, 0x33, 0x41, 0x55));
+            Resources["IslandFgMuted"] = Frozen(Color.FromArgb(0xA6, 0x47, 0x55, 0x69));
+            Resources["IslandEqBarSoft"] = Frozen(Color.FromArgb(0x70, 0x0F, 0x17, 0x2A));
+            Resources["IslandEqBarMid"] = Frozen(Color.FromArgb(0x9A, 0x0F, 0x17, 0x2A));
+            Resources["IslandEqBarStrong"] = Frozen(Color.FromArgb(0xCC, 0x0F, 0x17, 0x2A));
+            Resources["IslandPillBg"] = Frozen(Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
+            Resources["IslandPillHoverBg"] = Frozen(Color.FromArgb(0x22, 0x0F, 0x17, 0x2A));
+            Resources["IslandPillPressedBg"] = Frozen(Color.FromArgb(0x30, 0x0F, 0x17, 0x2A));
+            Resources["IslandDividerBg"] = Frozen(Color.FromArgb(0x20, 0x0F, 0x17, 0x2A));
+            Resources["IslandTrackBg"] = Frozen(Color.FromArgb(0x1E, 0x0F, 0x17, 0x2A));
+            Resources["IslandProgressFill"] = Frozen(Color.FromArgb(0xCC, 0x0F, 0x17, 0x2A));
+            Resources["IslandArtFallbackBg"] = Frozen(Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
+            Resources["IslandShotThumbBg"] = Frozen(Color.FromArgb(0x10, 0x0F, 0x17, 0x2A));
+            Resources["IslandShotThumbBorder"] = Frozen(Color.FromArgb(0x20, 0x0F, 0x17, 0x2A));
+            Resources["IslandTimerMetaFg"] = Frozen(Color.FromRgb(0xD9, 0x77, 0x06));
+            IslandShadowEffect.Opacity = 0.22;
+        }
+        else
+        {
+            bool isDarkShell = normalized == "dark";
+            var satin = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x06, 0xFF, 0xFF, 0xFF), 0.0),
+                    new(Color.FromArgb(0x00, 0x00, 0x00, 0x00), 0.45),
+                    new(Color.FromArgb(0x0E, 0x00, 0x00, 0x00), 1.0),
+                })
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(0, 1),
+            };
+            satin.Freeze();
+
+            Resources["IslandBgBrush"] = Frozen(isDarkShell ? Color.FromArgb(0xFA, 0x11, 0x15, 0x20) : Color.FromArgb(0xFA, 0x0B, 0x0C, 0x0E));
+            Resources["IslandBackdropBrush"] = Frozen(isDarkShell ? Color.FromArgb(0xF6, 0x0E, 0x12, 0x1B) : Color.FromArgb(0xF4, 0x0A, 0x0B, 0x0D));
+            Resources["IslandBorderBrush"] = Frozen(isDarkShell ? Color.FromArgb(0x28, 0xCE, 0xE4, 0xFF) : Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
+            Resources["IslandSatinOverlay"] = satin;
+            Resources["IslandFgPrimary"] = Frozen(Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF));
+            Resources["IslandFgSecondary"] = Frozen(Color.FromArgb(0x98, 0xFF, 0xFF, 0xFF));
+            Resources["IslandFgMuted"] = Frozen(Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF));
+            Resources["IslandEqBarSoft"] = Frozen(Color.FromArgb(0x98, 0xFF, 0xFF, 0xFF));
+            Resources["IslandEqBarMid"] = Frozen(Color.FromArgb(0xB4, 0xFF, 0xFF, 0xFF));
+            Resources["IslandEqBarStrong"] = Frozen(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+            Resources["IslandPillBg"] = Frozen(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF));
+            Resources["IslandPillHoverBg"] = Frozen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF));
+            Resources["IslandPillPressedBg"] = Frozen(Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF));
+            Resources["IslandDividerBg"] = Frozen(Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF));
+            Resources["IslandTrackBg"] = Frozen(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+            Resources["IslandProgressFill"] = Frozen(Color.FromArgb(0xD4, 0xFF, 0xFF, 0xFF));
+            Resources["IslandArtFallbackBg"] = Frozen(Color.FromRgb(0x10, 0x11, 0x14));
+            Resources["IslandShotThumbBg"] = Frozen(Color.FromRgb(0x16, 0x18, 0x1D));
+            Resources["IslandShotThumbBorder"] = Frozen(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+            Resources["IslandTimerMetaFg"] = Frozen(Color.FromRgb(0xFF, 0xD6, 0x8A));
+            IslandShadowEffect.Opacity = isDarkShell ? 0.48 : 0.52;
+        }
+
+        if (_stashItems.Count > 0) SyncMergedMediaStashDock();
+        if (_isExpanded && _activeExpandedMode != LiveActivityMode.None && _activeExpandedMode != LiveActivityMode.Media)
+        {
+            BuildLiveExpandedCard(_activeExpandedMode);
+        }
+        else if (!_isExpanded && !_hudActive && !_otpActive && !_shotActive)
+        {
+            SyncRestingActivityVisual(animated: false);
+        }
+    }
+
+    public void ApplyWallpaperTint(System.Windows.Media.Color? borderTint)
+    {
+        // Wallpaper-independent theming: Dynamic Island follows Settings.Theme directly.
+        _ = borderTint;
     }
 
     public void SetInverted(bool inverted)
@@ -185,7 +332,11 @@ public partial class DynamicIslandWindow : Window
             {
                 Collapse();
             }
-            else if (!_hudActive && !_otpActive && !_isExpanded && hadMedia)
+            else if (_isExpanded && _activeExpandedMode == LiveActivityMode.Stash && hadMedia)
+            {
+                BuildLiveExpandedCard(LiveActivityMode.Stash);
+            }
+            else if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded && hadMedia)
             {
                 SyncRestingActivityVisual(animated: true);
             }
@@ -193,7 +344,7 @@ public partial class DynamicIslandWindow : Window
             return;
         }
 
-        if (!_hudActive && !_otpActive && !_isExpanded)
+        if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded)
         {
             SetClickThrough(false);
         }
@@ -235,12 +386,17 @@ public partial class DynamicIslandWindow : Window
             TimelineRow.Visibility = Visibility.Collapsed;
         }
 
-        if (!hadMedia && !_isExpanded && !_hudActive && !_otpActive)
+        if (!_isExpanded && !_hudActive && !_otpActive && !_shotActive
+            && (!hadMedia || _activeCompactMode != ResolveHighestPriorityActivity()))
         {
             SyncRestingActivityVisual(animated: true);
         }
+        else if (_isExpanded && _activeExpandedMode == LiveActivityMode.Stash && !hadMedia)
+        {
+            BuildLiveExpandedCard(LiveActivityMode.Stash);
+        }
 
-        if (_isPlaying && !_isFullscreenHidden && !_hudActive && !_otpActive && _activeCompactMode == LiveActivityMode.Media)
+        if (_isPlaying && !_isFullscreenHidden && !_hudActive && !_otpActive && !_shotActive && _activeCompactMode == LiveActivityMode.Media)
         {
             StartEqAnimations();
         }
@@ -258,6 +414,7 @@ public partial class DynamicIslandWindow : Window
         LiveActivityMode targetMode = overrideMode ?? ResolveHighestPriorityActivity();
         if (targetMode == LiveActivityMode.None) return;
         if (targetMode == LiveActivityMode.Media && !_hasMedia) return;
+        if (targetMode == LiveActivityMode.Stash && _stashItems.Count == 0 && !_isStashDragHover) return;
         if (targetMode == LiveActivityMode.Timer && !_timerState.IsActive) return;
         if (targetMode == LiveActivityMode.Download && !_downloadState.IsActive) return;
 
@@ -301,22 +458,19 @@ public partial class DynamicIslandWindow : Window
             var morphDur = TimeSpan.FromMilliseconds(235);
             AnimateCardGeometry(ExpandedWidth, ExpandedHeight, GetExpandedRadius(), morphDur, morphEase);
 
+            ExpandedContent.BeginAnimation(OpacityProperty, null);
+            ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             ExpandedContent.Visibility = Visibility.Visible;
-            ExpandedContent.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(175))
+            SpringMotion.AnimateFrom(this, "di.exp.op", 0.0, 1.0, SpringPreset.SmoothFadeIn, v =>
             {
-                BeginTime = TimeSpan.FromMilliseconds(55),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
-            ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.95, 1.0, TimeSpan.FromMilliseconds(200))
+                ExpandedContent.Opacity = Math.Clamp(v, 0.0, 1.0);
+            }, delaySeconds: 0.045);
+            SpringMotion.AnimateFrom(this, "di.exp.sc", 0.95, 1.0, SpringPreset.SmoothPopoverIn with { Precision = 0.0015 }, v =>
             {
-                BeginTime = TimeSpan.FromMilliseconds(40),
-                EasingFunction = morphEase,
-            });
-            ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.95, 1.0, TimeSpan.FromMilliseconds(200))
-            {
-                BeginTime = TimeSpan.FromMilliseconds(40),
-                EasingFunction = morphEase,
-            });
+                ExpandedContentScale.ScaleX = v;
+                ExpandedContentScale.ScaleY = v;
+            }, delaySeconds: 0.035);
 
             if (_isPlaying) StartEqAnimations();
         }
@@ -342,6 +496,8 @@ public partial class DynamicIslandWindow : Window
         FadeOutElement(ExpandedContent, 70);
         FadeOutElement(LiveExpandedContent, 70);
         FadeOutElement(IslandShadow, 85);
+        SpringMotion.Cancel(this, "di.exp.op");
+        SpringMotion.Cancel(this, "di.exp.sc");
         StopLiveExpandedAnimations();
 
         SyncRestingActivityVisual(animated: true);
@@ -351,12 +507,18 @@ public partial class DynamicIslandWindow : Window
     {
         ResetHudStateImmediate();
         ResetOtpStateImmediate();
+        ResetScreenshotStateImmediate();
         CancelScrubIfActive();
         _hoverCheckTimer.Stop();
         bool wasExpanded = _isExpanded;
         _isExpanded = false;
         _activeExpandedMode = LiveActivityMode.None;
         _timerBuiltAsFinishedAlert = false;
+        SpringMotion.Cancel(this, "di.exp.op");
+        SpringMotion.Cancel(this, "di.exp.sc");
+        ExpandedContent.BeginAnimation(OpacityProperty, null);
+        ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        ExpandedContentScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         ExpandedContent.Visibility = Visibility.Collapsed;
         ExpandedContent.Opacity = 0;
         LiveExpandedContent.Visibility = Visibility.Collapsed;
@@ -396,6 +558,15 @@ public partial class DynamicIslandWindow : Window
         });
     }
 
+    private void ApplyAnimatedCornerRadius()
+    {
+        IslandCard.CornerRadius = new CornerRadius(
+            Math.Max(0.0, _animRtl),
+            Math.Max(0.0, _animRtr),
+            Math.Max(0.0, _animRbr),
+            Math.Max(0.0, _animRbl));
+    }
+
     private void AnimateCardGeometry(
         double targetW,
         double targetH,
@@ -403,26 +574,55 @@ public partial class DynamicIslandWindow : Window
         TimeSpan duration,
         IEasingFunction ease)
     {
+        _ = duration;
+        _ = ease;
+
+        // Release any lingering WPF animation clocks so SpringMotion drives IslandCard directly.
+        IslandCard.BeginAnimation(WidthProperty, null);
+        IslandCard.BeginAnimation(HeightProperty, null);
+        IslandCard.BeginAnimation(Border.CornerRadiusProperty, null);
+
         double currentW = double.IsNaN(IslandCard.ActualWidth) || IslandCard.ActualWidth <= 0 ? IslandCard.Width : IslandCard.ActualWidth;
         double currentH = double.IsNaN(IslandCard.ActualHeight) || IslandCard.ActualHeight <= 0 ? IslandCard.Height : IslandCard.ActualHeight;
-        CornerRadius currentRadius = IslandCard.CornerRadius;
+        CornerRadius currentR = IslandCard.CornerRadius;
 
-        IslandCard.BeginAnimation(WidthProperty, new DoubleAnimation(currentW, targetW, duration) { EasingFunction = ease });
-        IslandCard.BeginAnimation(HeightProperty, new DoubleAnimation(currentH, targetH, duration) { EasingFunction = ease });
-        IslandCard.BeginAnimation(Border.CornerRadiusProperty, new CornerRadiusAnimation
+        if (!_radiusInitialized)
         {
-            From = currentRadius,
-            To = targetRadius,
-            Duration = duration,
-            EasingFunction = ease,
-        });
+            _radiusInitialized = true;
+            _animRtl = currentR.TopLeft;
+            _animRtr = currentR.TopRight;
+            _animRbr = currentR.BottomRight;
+            _animRbl = currentR.BottomLeft;
+        }
+
+        bool growing = targetW > currentW + 1.0 || targetH > currentH + 1.0;
+        SpringPreset morph = growing ? SpringPreset.SmoothPanelOpen : SpringPreset.SmoothPanelRetreat;
+        SpringPreset radiusMorph = morph with { Precision = 0.08 };
+
+        SpringMotion.Animate(this, "di.w", currentW, targetW, morph, v => IslandCard.Width = Math.Max(20.0, v));
+        SpringMotion.Animate(this, "di.h", currentH, targetH, morph, v => IslandCard.Height = Math.Max(14.0, v));
+        SpringMotion.Animate(this, "di.r.tl", _animRtl, targetRadius.TopLeft, radiusMorph, v => { _animRtl = v; ApplyAnimatedCornerRadius(); });
+        SpringMotion.Animate(this, "di.r.tr", _animRtr, targetRadius.TopRight, radiusMorph, v => { _animRtr = v; ApplyAnimatedCornerRadius(); });
+        SpringMotion.Animate(this, "di.r.br", _animRbr, targetRadius.BottomRight, radiusMorph, v => { _animRbr = v; ApplyAnimatedCornerRadius(); });
+        SpringMotion.Animate(this, "di.r.bl", _animRbl, targetRadius.BottomLeft, radiusMorph, v => { _animRbl = v; ApplyAnimatedCornerRadius(); });
     }
 
     private void ApplyCardGeometryImmediate(double w, double h, CornerRadius radius)
     {
+        SpringMotion.Cancel(this, "di.w");
+        SpringMotion.Cancel(this, "di.h");
+        SpringMotion.Cancel(this, "di.r.tl");
+        SpringMotion.Cancel(this, "di.r.tr");
+        SpringMotion.Cancel(this, "di.r.br");
+        SpringMotion.Cancel(this, "di.r.bl");
         IslandCard.BeginAnimation(WidthProperty, null);
         IslandCard.BeginAnimation(HeightProperty, null);
         IslandCard.BeginAnimation(Border.CornerRadiusProperty, null);
+        _radiusInitialized = true;
+        _animRtl = radius.TopLeft;
+        _animRtr = radius.TopRight;
+        _animRbr = radius.BottomRight;
+        _animRbl = radius.BottomLeft;
         IslandCard.Width = w;
         IslandCard.Height = h;
         IslandCard.CornerRadius = radius;
@@ -448,6 +648,7 @@ public partial class DynamicIslandWindow : Window
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.DecodePixelWidth = 128;
                 bmp.StreamSource = new MemoryStream(artBytes);
                 bmp.EndInit();
                 bmp.Freeze();
@@ -478,6 +679,7 @@ public partial class DynamicIslandWindow : Window
                 var icon = new BitmapImage();
                 icon.BeginInit();
                 icon.CacheOption = BitmapCacheOption.OnLoad;
+                icon.DecodePixelWidth = 32;
                 icon.StreamSource = new MemoryStream(siteIconBytes);
                 icon.EndInit();
                 icon.Freeze();
@@ -548,6 +750,11 @@ public partial class DynamicIslandWindow : Window
             OnOtpHoverEnter();
             return;
         }
+        if (_shotActive)
+        {
+            OnScreenshotHoverEnter();
+            return;
+        }
         if (_hudActive)
         {
             OnHudHoverEnter();
@@ -555,6 +762,11 @@ public partial class DynamicIslandWindow : Window
         }
         if (HasAnyExpandableActivity && !_isExpanded)
         {
+            if (_activeCompactMode == LiveActivityMode.Media && _stashItems.Count > 0 && CompactStashDock.IsMouseOver)
+            {
+                Expand(LiveActivityMode.Stash);
+                return;
+            }
             Expand();
         }
     }
@@ -584,8 +796,8 @@ public partial class DynamicIslandWindow : Window
             RenderTimelineVisual(livePos, _durationSeconds);
         }
 
-        // Never auto-collapse while scrubbing or while an auto-expanded Timer alarm is ringing
-        if (_isScrubbing || (_activeExpandedMode == LiveActivityMode.Timer && _timerState.IsFinished))
+        // Never auto-collapse while scrubbing, dragging onto/out of Stash, or while an auto-expanded Timer alarm is ringing
+        if (_isScrubbing || _isStashDragHover || _isStashDraggingOut || (_activeExpandedMode == LiveActivityMode.Timer && _timerState.IsFinished))
         {
             _cursorLeftSinceUtc = null;
             return;
@@ -698,13 +910,13 @@ public partial class DynamicIslandWindow : Window
 
     private void SetClickThrough(bool clickThrough)
     {
-        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        // Always keep IslandCard drop-ready for Faz 3 File Shelf (transparent outer window area is naturally click-through)
+        _ = clickThrough;
+        IntPtr hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
         long ex = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
-        long next = clickThrough
-            ? (ex | Win32Native.WS_EX_TRANSPARENT)
-            : (ex & ~Win32Native.WS_EX_TRANSPARENT);
+        long next = ex & ~Win32Native.WS_EX_TRANSPARENT;
         if (next != ex)
         {
             Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(next));

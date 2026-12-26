@@ -34,9 +34,11 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
     private readonly Button _tasksTabBtn;
     private readonly Button _notesTabBtn;
     private readonly Grid _tasksPane;
+    private readonly TextBlock _draftPlaceholder;
     private readonly TextBox _draftBox;
     private readonly StackPanel _tasksList;
     private readonly Grid _notesPane;
+    private readonly TextBlock _notesPlaceholder;
     private readonly TextBox _notesBox;
     private string _tab = "tasks";
 
@@ -46,20 +48,15 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
         _isPreview = isPreview;
 
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        var spine = new Border { Background = Solid("#FF9F0A") };
-        Grid.SetRow(spine, 0);
-        root.Children.Add(spine);
 
         var headBorder = new Border
         {
             Background = Solid("#1A1C22"),
             BorderBrush = SolidAlpha(18, 255, 255, 255),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(15, 7, 13, 7),
+            Padding = new Thickness(15, 9, 13, 8),
         };
         var head = new Grid();
         var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -97,7 +94,7 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
         head.Children.Add(left);
         head.Children.Add(pillWrap);
         headBorder.Child = head;
-        Grid.SetRow(headBorder, 1);
+        Grid.SetRow(headBorder, 0);
         root.Children.Add(headBorder);
 
         // Tasks Pane
@@ -109,7 +106,7 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
         inputBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         inputBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var draftHost = new Grid();
-        var draftPlaceholder = new TextBlock
+        _draftPlaceholder = new TextBlock
         {
             Text = Loc.T("widgets.taskPlaceholder"),
             FontFamily = UiFont,
@@ -133,8 +130,8 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             Tag = NoDragTag,
         };
         _draftBox.TextChanged += (_, _) =>
-            draftPlaceholder.Visibility = string.IsNullOrEmpty(_draftBox.Text) ? Visibility.Visible : Visibility.Collapsed;
-        draftHost.Children.Add(draftPlaceholder);
+            _draftPlaceholder.Visibility = string.IsNullOrEmpty(_draftBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        draftHost.Children.Add(_draftPlaceholder);
         draftHost.Children.Add(_draftBox);
         if (!_isPreview)
         {
@@ -144,7 +141,7 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             };
         }
         var addBtn = CreatePlainButton(MakeFluentGlyph("\uE710", 10, Brushes.White), AddTask,
-            bg: Solid("#22252D"), hoverBg: Solid("#FF9F0A"), borderBrush: SolidAlpha(20, 255, 255, 255), borderThickness: 1,
+            bg: Solid("#22252D"), hoverBg: Solid("#2E3340"), borderBrush: SolidAlpha(20, 255, 255, 255), borderThickness: 1,
             radius: new CornerRadius(11), width: 22, height: 22, toolTip: Loc.T("widgets.taskAdd"));
         Grid.SetColumn(draftHost, 0);
         Grid.SetColumn(addBtn, 1);
@@ -169,14 +166,15 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             Content = _tasksList,
             Tag = NoDragTag,
         };
+        ApplySlimScrollbarStyle(scroller, dark: true);
         Grid.SetRow(scroller, 1);
         _tasksPane.Children.Add(scroller);
-        Grid.SetRow(_tasksPane, 2);
+        Grid.SetRow(_tasksPane, 1);
         root.Children.Add(_tasksPane);
 
         // Notes Pane
         _notesPane = new Grid { Visibility = Visibility.Collapsed };
-        var notesPlaceholder = new TextBlock
+        _notesPlaceholder = new TextBlock
         {
             Text = Loc.T("widgets.notesPlaceholder"),
             FontFamily = UiFont,
@@ -202,18 +200,19 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             IsReadOnly = _isPreview,
             Tag = NoDragTag,
         };
+        ApplySlimScrollbarStyle(_notesBox, dark: true);
         _notesBox.TextChanged += (_, _) =>
         {
-            notesPlaceholder.Visibility = string.IsNullOrEmpty(_notesBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            _notesPlaceholder.Visibility = string.IsNullOrEmpty(_notesBox.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (!_isPreview)
             {
                 _store.Data.QuickNote = _notesBox.Text;
                 _store.Save();
             }
         };
-        _notesPane.Children.Add(notesPlaceholder);
+        _notesPane.Children.Add(_notesPlaceholder);
         _notesPane.Children.Add(_notesBox);
-        Grid.SetRow(_notesPane, 2);
+        Grid.SetRow(_notesPane, 1);
         root.Children.Add(_notesPane);
 
         var card = CreateCardShell(330, 158, MatteObsidianBrush, MatteObsidianBorder, 26);
@@ -309,7 +308,7 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             };
 
             var delBtn = CreatePlainButton(
-                MakeFluentGlyph("\uE711", 8.5, SolidAlpha(128, 255, 255, 255)),
+                MakeFluentGlyph("\uE711", 8.5, SolidAlpha(160, 255, 255, 255)),
                 () =>
                 {
                     if (_isPreview) return;
@@ -322,6 +321,9 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
                 width: 16,
                 height: 16,
                 toolTip: Loc.T("widgets.taskDelete"));
+            delBtn.Opacity = 0.45;
+            row.MouseEnter += (_, _) => delBtn.Opacity = 1.0;
+            row.MouseLeave += (_, _) => delBtn.Opacity = 0.45;
 
             Grid.SetColumn(checkBtn, 0);
             Grid.SetColumn(lbl, 1);
@@ -346,6 +348,8 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
         ((TextBlock)_tasksTabBtn.Content).Text = Loc.T("widgets.tasksTab");
         ((TextBlock)_notesTabBtn.Content).Text = Loc.T("widgets.notesTab");
         _headerTitle.Text = Loc.T(_tab == "tasks" ? "widgets.tasksTab" : "widgets.notesTab");
+        _draftPlaceholder.Text = Loc.T("widgets.taskPlaceholder");
+        _notesPlaceholder.Text = Loc.T("widgets.notesPlaceholder");
         RenderTasks();
     }
 }
@@ -354,41 +358,31 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
 internal sealed class StickyNoteWidgetView : BaseWidgetView
 {
     public override string WidgetId => "sticky-note";
-    private readonly TextBlock _header;
+    private readonly TextBlock _placeholder;
 
     public StickyNoteWidgetView(WidgetDataStore store, bool isPreview)
     {
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        _header = new TextBlock
+        var adhesiveBand = new Border
         {
-            Text = Loc.T("widgetLib.stickyNote.title").ToUpperInvariant(),
-            FontFamily = UiFont,
-            FontSize = 10,
-            FontWeight = FontWeights.Bold,
-            Foreground = SolidAlpha(192, 120, 53, 15),
+            Background = SolidAlpha(36, 180, 83, 9),
+            IsHitTestVisible = false,
         };
-        var head = new Border
-        {
-            BorderBrush = SolidAlpha(32, 120, 53, 15),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(14, 8, 14, 7),
-            Child = _header,
-        };
-        Grid.SetRow(head, 0);
-        root.Children.Add(head);
+        Grid.SetRow(adhesiveBand, 0);
+        root.Children.Add(adhesiveBand);
 
         var bodyHost = new Grid();
-        var placeholder = new TextBlock
+        _placeholder = new TextBlock
         {
             Text = Loc.T("widgets.notesPlaceholder"),
             FontFamily = UiFont,
             FontSize = 11.5,
             FontWeight = FontWeights.Medium,
             Foreground = SolidAlpha(115, 120, 53, 15),
-            Margin = new Thickness(16, 9, 14, 10),
+            Margin = new Thickness(16, 11, 14, 12),
             TextWrapping = TextWrapping.Wrap,
             IsHitTestVisible = false,
             Visibility = string.IsNullOrEmpty(store.Data.StickyNote) ? Visibility.Visible : Visibility.Collapsed,
@@ -403,34 +397,27 @@ internal sealed class StickyNoteWidgetView : BaseWidgetView
             Foreground = Solid("#451A03"),
             CaretBrush = Solid("#451A03"),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(14, 8, 14, 10),
+            Padding = new Thickness(14, 10, 14, 12),
             FontFamily = UiFont,
             FontSize = 11.8,
             FontWeight = FontWeights.Medium,
             IsReadOnly = isPreview,
             Tag = NoDragTag,
         };
+        ApplySlimScrollbarStyle(tb, dark: false);
         tb.TextChanged += (_, _) =>
         {
-            placeholder.Visibility = string.IsNullOrEmpty(tb.Text) ? Visibility.Visible : Visibility.Collapsed;
+            _placeholder.Visibility = string.IsNullOrEmpty(tb.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (!isPreview)
             {
                 store.Data.StickyNote = tb.Text;
                 store.Save();
             }
         };
-        bodyHost.Children.Add(placeholder);
+        bodyHost.Children.Add(_placeholder);
         bodyHost.Children.Add(tb);
         Grid.SetRow(bodyHost, 1);
         root.Children.Add(bodyHost);
-
-        var fold = MakeVectorPath("M20,0 L20,20 L0,20 Z", SolidAlpha(34, 120, 53, 15));
-        fold.Width = 20;
-        fold.Height = 20;
-        fold.HorizontalAlignment = HorizontalAlignment.Right;
-        fold.VerticalAlignment = VerticalAlignment.Bottom;
-        Grid.SetRow(fold, 1);
-        root.Children.Add(fold);
 
         var bg = MakeAngleGradient(155, (0, "#FEF08A"), (1, "#FDE047"));
         var card = CreateCardShell(158, 158, bg, SolidAlpha(140, 255, 255, 255), 26, lightShadow: true);
@@ -439,7 +426,7 @@ internal sealed class StickyNoteWidgetView : BaseWidgetView
     }
 
     public override void OnLocaleOrSettingsUpdated() =>
-        _header.Text = Loc.T("widgetLib.stickyNote.title").ToUpperInvariant();
+        _placeholder.Text = Loc.T("widgets.notesPlaceholder");
 }
 
 // 19. Tactile 36-Segment LED Timer Widget (158×158)
@@ -452,6 +439,7 @@ internal sealed class TimerWidgetView : BaseWidgetView
     private readonly bool _isPreview;
     private readonly TextBlock _title;
     private readonly TextBlock _status;
+    private readonly Ellipse _runningDot;
     private readonly UniformGrid _presetsGrid;
     private readonly Grid _activePane;
     private readonly Line[] _ticks = new Line[Segments];
@@ -464,18 +452,20 @@ internal sealed class TimerWidgetView : BaseWidgetView
         _controller = controller;
         _isPreview = isPreview;
 
-        var root = new Grid { Margin = new Thickness(14) };
+        var root = new Grid { Margin = new Thickness(12) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var head = new Grid();
+        var head = new Grid { Margin = new Thickness(2, 1, 2, 0) };
         var lt = new StackPanel { Orientation = Orientation.Horizontal };
         lt.Children.Add(new TextBlock { Text = "\uE916", FontFamily = FluentIconFont, FontSize = 11.5, Foreground = Solid("#FF9F0A"), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
         _title = new TextBlock { Text = Loc.T("timer.title"), FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(230, 255, 255, 255) };
         lt.Children.Add(_title);
-        _status = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        _status = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 64, TextTrimming = TextTrimming.CharacterEllipsis };
+        _runningDot = new Ellipse { Width = 6, Height = 6, Fill = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         head.Children.Add(lt);
         head.Children.Add(_status);
+        head.Children.Add(_runningDot);
         Grid.SetRow(head, 0);
         root.Children.Add(head);
 
@@ -485,12 +475,12 @@ internal sealed class TimerWidgetView : BaseWidgetView
         {
             int m = mins;
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock { Text = m.ToString(), FontFamily = DisplayFont, FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center });
+            sp.Children.Add(EnableTabularNums(new TextBlock { Text = m.ToString(), FontFamily = DisplayFont, FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center }));
             sp.Children.Add(new TextBlock { Text = Loc.T("timer.minShort", m).Replace(m.ToString(), "").Trim() is { Length: > 0 } u ? u : "m", FontFamily = UiFont, FontSize = 9.2, Foreground = SolidAlpha(122, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Center });
             var btn = CreatePlainButton(sp, () =>
             {
                 if (!_isPreview) _controller.IslandTimer.Start(TimeSpan.FromMinutes(m));
-            }, bg: Solid("#1C1E24"), hoverBg: Solid("#2A251B"), borderBrush: SolidAlpha(18, 255, 255, 255), borderThickness: 1, radius: new CornerRadius(14));
+            }, bg: Solid("#1C1E24"), hoverBg: Solid("#2A251B"), borderBrush: SolidAlpha(18, 255, 255, 255), borderThickness: 1, radius: new CornerRadius(13));
             btn.Margin = new Thickness(3);
             _presetsGrid.Children.Add(btn);
         }
@@ -521,7 +511,7 @@ internal sealed class TimerWidgetView : BaseWidgetView
             dialCanvas.Children.Add(ln);
         }
         dialHost.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = dialCanvas });
-        _clockText = new TextBlock { FontFamily = DisplayFont, FontSize = 16.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _clockText = EnableTabularNums(new TextBlock { FontFamily = DisplayFont, FontSize = 16.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         dialHost.Children.Add(_clockText);
         Grid.SetRow(dialHost, 0);
         _activePane.Children.Add(dialHost);
@@ -553,7 +543,8 @@ internal sealed class TimerWidgetView : BaseWidgetView
         _lastSnap = snap;
         _presetsGrid.Visibility = snap.IsActive ? Visibility.Collapsed : Visibility.Visible;
         _activePane.Visibility = snap.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        _status.Text = !snap.IsActive ? "" : snap.IsFinished ? Loc.T("timer.finished") : snap.IsPaused ? Loc.T("timer.paused") : "●";
+        _status.Text = !snap.IsActive ? "" : snap.IsFinished ? Loc.T("timer.finished") : snap.IsPaused ? Loc.T("timer.paused") : "";
+        _runningDot.Visibility = snap.IsActive && !snap.IsFinished && !snap.IsPaused ? Visibility.Visible : Visibility.Collapsed;
 
         if (!snap.IsActive) return;
 
@@ -586,7 +577,8 @@ internal sealed class TimerWidgetView : BaseWidgetView
                 MakeFluentGlyph(snap.IsPaused ? "\uE768" : "\uE769", 10, Solid("#FFD68A")),
                 () => { if (!_isPreview) _controller.IslandTimer.TogglePause(); },
                 bg: SolidAlpha(56, 255, 159, 10), hoverBg: SolidAlpha(88, 255, 159, 10),
-                borderBrush: SolidAlpha(78, 255, 159, 10), borderThickness: 1, radius: new CornerRadius(13), height: 25);
+                borderBrush: SolidAlpha(78, 255, 159, 10), borderThickness: 1, radius: new CornerRadius(13), height: 25,
+                toolTip: Loc.T(snap.IsPaused ? "timer.resume" : "timer.pause"));
             var addBtn = CreatePlainButton(
                 new TextBlock { Text = Loc.T("timer.addOneMin"), FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(225, 255, 255, 255) },
                 () => { if (!_isPreview) _controller.IslandTimer.AddMinutes(1); },
@@ -598,7 +590,8 @@ internal sealed class TimerWidgetView : BaseWidgetView
                 MakeFluentGlyph("\uE711", 9, SolidAlpha(190, 255, 255, 255)),
                 () => { if (!_isPreview) _controller.IslandTimer.Cancel(); },
                 bg: Solid("#202229"), hoverBg: SolidAlpha(82, 244, 63, 94),
-                borderBrush: SolidAlpha(20, 255, 255, 255), borderThickness: 1, radius: new CornerRadius(13), width: 25, height: 25);
+                borderBrush: SolidAlpha(20, 255, 255, 255), borderThickness: 1, radius: new CornerRadius(13), width: 25, height: 25,
+                toolTip: Loc.T("timer.cancel"));
 
             Grid.SetColumn(pauseBtn, 0);
             Grid.SetColumn(addBtn, 1);
@@ -616,7 +609,7 @@ internal sealed class TimerWidgetView : BaseWidgetView
     }
 }
 
-// 20. Vibrant Violet 7-Day Habit Streak Tracker (330×158)
+// 20. Matte Obsidian 7-Day Habit Streak Tracker (330×158)
 internal sealed class HabitTrackerWidgetView : BaseWidgetView
 {
     public override string WidgetId => "habit-tracker";
@@ -624,6 +617,7 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
     private readonly WidgetDataStore _store;
     private readonly bool _isPreview;
     private readonly TextBlock _title;
+    private readonly StackPanel _dayHeaders;
     private readonly StackPanel _rowsPanel;
 
     public HabitTrackerWidgetView(WidgetDataStore store, bool isPreview)
@@ -631,14 +625,19 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
         _store = store;
         _isPreview = isPreview;
 
-        var root = new Grid { Margin = new Thickness(14) };
+        var root = new Grid { Margin = new Thickness(15, 14, 15, 14) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var head = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-        _title = new TextBlock { Text = Loc.T("widgetLib.habitTracker.title"), FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = SolidAlpha(230, 237, 233, 254) };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _title = new TextBlock { Text = Loc.T("widgetLib.habitTracker.title"), FontFamily = UiFont, FontSize = 11.2, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(220, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_title, 0);
         head.Children.Add(_title);
-        head.Children.Add(new TextBlock { Text = "7D", FontFamily = UiFont, FontSize = 10, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(180, 221, 214, 254), HorizontalAlignment = HorizontalAlignment.Right });
+        _dayHeaders = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_dayHeaders, 1);
+        head.Children.Add(_dayHeaders);
         Grid.SetRow(head, 0);
         root.Children.Add(head);
 
@@ -646,16 +645,42 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
         Grid.SetRow(_rowsPanel, 1);
         root.Children.Add(_rowsPanel);
 
-        var bg = MakeAngleGradient(150, (0, "#5B21B6"), (1, "#2E1065"));
-        var card = CreateCardShell(330, 158, bg, SolidAlpha(46, 255, 255, 255), 26);
+        var card = CreateCardShell(330, 158, MatteObsidianBrush, MatteObsidianBorder, 26);
         card.Child = root;
         Root = card;
+        RenderDayHeaders();
         RenderRows();
+    }
+
+    private void RenderDayHeaders()
+    {
+        _dayHeaders.Children.Clear();
+        var cul = GetCurrentCulture();
+        var monday = new DateTime(2024, 1, 1);
+        int todayCol = ((int)DateTime.Today.DayOfWeek + 6) % 7;
+        for (int i = 0; i < 7; i++)
+        {
+            string wd = monday.AddDays(i).ToString("ddd", cul);
+            if (wd.Length > 1) wd = wd[..1].ToUpper(cul);
+            bool isToday = i == todayCol;
+            _dayHeaders.Children.Add(new TextBlock
+            {
+                Text = wd,
+                Width = 20,
+                TextAlignment = TextAlignment.Center,
+                FontFamily = UiFont,
+                FontSize = 9,
+                FontWeight = isToday ? FontWeights.Bold : FontWeights.SemiBold,
+                Foreground = isToday ? Solid("#34D399") : SolidAlpha(110, 255, 255, 255),
+                Margin = new Thickness(4.5, 0, 0, 0),
+            });
+        }
     }
 
     private void RenderRows()
     {
         _rowsPanel.Children.Clear();
+        int todayCol = ((int)DateTime.Today.DayOfWeek + 6) % 7;
         foreach (var h in _store.Data.Habits.Take(3))
         {
             string hid = h.Id;
@@ -667,12 +692,12 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
             {
                 Text = h.Name,
                 Background = Brushes.Transparent,
-                Foreground = Brushes.White,
+                Foreground = SolidAlpha(240, 255, 255, 255),
                 CaretBrush = Brushes.White,
                 BorderThickness = new Thickness(0),
                 FontFamily = UiFont,
                 FontSize = 11.2,
-                FontWeight = FontWeights.SemiBold,
+                FontWeight = FontWeights.Medium,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 IsReadOnly = _isPreview,
                 Tag = NoDragTag,
@@ -693,6 +718,7 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
             {
                 int dayIdx = d;
                 bool done = d < h.Days.Length && h.Days[d];
+                bool isToday = d == todayCol;
                 var dotBtn = CreatePlainButton(
                     done ? MakeFluentGlyph("\uE73E", 9.5, Solid("#09090B")) : new Border(),
                     () =>
@@ -706,8 +732,9 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
                             RenderRows();
                         }
                     },
-                    bg: done ? Solid("#34D399") : SolidAlpha(52, 0, 0, 0),
-                    borderBrush: done ? Solid("#6EE7B7") : SolidAlpha(66, 255, 255, 255),
+                    bg: done ? Solid("#30D158") : Solid("#1C1F26"),
+                    hoverBg: done ? Solid("#4ADE80") : Solid("#262A34"),
+                    borderBrush: done ? Solid("#30D158") : isToday ? SolidAlpha(110, 48, 209, 88) : SolidAlpha(26, 255, 255, 255),
                     borderThickness: 1,
                     radius: new CornerRadius(10),
                     width: 20,
@@ -721,7 +748,11 @@ internal sealed class HabitTrackerWidgetView : BaseWidgetView
         }
     }
 
-    public override void OnLocaleOrSettingsUpdated() => _title.Text = Loc.T("widgetLib.habitTracker.title");
+    public override void OnLocaleOrSettingsUpdated()
+    {
+        _title.Text = Loc.T("widgetLib.habitTracker.title");
+        RenderDayHeaders();
+    }
 }
 
 // 21. Apple Mini Calculator Widget (158×158)
@@ -730,6 +761,7 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
     public override string WidgetId => "calculator";
 
     private readonly TextBlock _display;
+    private readonly Dictionary<string, Button> _opButtons = new();
     private string _text = "0";
     private double? _acc;
     private string? _op;
@@ -737,32 +769,24 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
 
     public CalculatorWidgetView(bool isPreview)
     {
-        var root = new Grid { Margin = new Thickness(11) };
+        var root = new Grid { Margin = new Thickness(10) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        _display = new TextBlock
+        _display = EnableTabularNums(new TextBlock
         {
             Text = "0",
             FontFamily = DisplayFont,
-            FontSize = 17,
-            FontWeight = FontWeights.Bold,
+            FontSize = 20,
+            FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        var readout = new Border
-        {
-            Height = 29,
-            CornerRadius = new CornerRadius(10),
-            Background = Solid("#0C0D10"),
-            Padding = new Thickness(10, 0, 10, 0),
-            Margin = new Thickness(0, 0, 0, 6),
-            Child = _display,
-        };
-        Grid.SetRow(readout, 0);
-        root.Children.Add(readout);
+            Margin = new Thickness(4, 2, 4, 6),
+        });
+        Grid.SetRow(_display, 0);
+        root.Children.Add(_display);
 
         var pad = new UniformGrid { Columns = 4, Rows = 4 };
         string[] keys = { "7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "-", "C", "0", "=", "+" };
@@ -783,8 +807,9 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
                 () => { if (!isPreview) OnKey(key); },
                 bg: isOp ? Solid("#FF9F0A") : isClear ? Solid("#3A3D4A") : Solid("#22242C"),
                 hoverBg: isOp ? Solid("#FFB340") : isClear ? Solid("#494D5C") : Solid("#2C2F3A"),
-                radius: new CornerRadius(8.5));
-            btn.Margin = new Thickness(2);
+                radius: new CornerRadius(9.5));
+            btn.Margin = new Thickness(1.8);
+            if (key is "÷" or "×" or "-" or "+") _opButtons[key] = btn;
             pad.Children.Add(btn);
         }
         Grid.SetRow(pad, 1);
@@ -793,6 +818,19 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
         var card = CreateCardShell(158, 158, MatteObsidianBrush, MatteObsidianBorder, 26);
         card.Child = root;
         Root = card;
+    }
+
+    private void UpdateOpHighlight()
+    {
+        foreach (var (sym, btn) in _opButtons)
+        {
+            bool active = _resetNext && _op == sym;
+            btn.Background = active ? Brushes.White : Solid("#FF9F0A");
+            if (btn.Content is TextBlock tb)
+            {
+                tb.Foreground = active ? Solid("#D97706") : Solid("#09090B");
+            }
+        }
     }
 
     private void OnKey(string k)
@@ -816,6 +854,7 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
             if (_text.Length > 9) _text = _text[..9];
         }
         _display.Text = _text;
+        UpdateOpHighlight();
     }
 
     private void ApplyOp(string? nextOp)
@@ -866,9 +905,16 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var head = new Grid { Margin = new Thickness(2, 0, 2, 2) };
-        _targetText = new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = SolidAlpha(225, 255, 255, 255) };
-        var targetBtn = CreatePlainButton(_targetText, CycleTarget, radius: new CornerRadius(5), padding: new Thickness(2, 0, 2, 0));
+        var head = new Grid { Margin = new Thickness(1, 0, 1, 3) };
+        var targetStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _targetText = new TextBlock { FontFamily = UiFont, FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = SolidAlpha(235, 255, 255, 255) };
+        targetStack.Children.Add(_targetText);
+        var chev = MakeFluentGlyph("\uE70D", 7.5, SolidAlpha(165, 255, 255, 255));
+        chev.Margin = new Thickness(3.5, 1, 0, 0);
+        targetStack.Children.Add(chev);
+        var targetBtn = CreatePlainButton(targetStack, CycleTarget,
+            bg: SolidAlpha(18, 255, 255, 255), hoverBg: SolidAlpha(34, 255, 255, 255),
+            radius: new CornerRadius(7), padding: new Thickness(6, 2, 5, 2));
         targetBtn.HorizontalAlignment = HorizontalAlignment.Left;
         head.Children.Add(targetBtn);
 
@@ -927,48 +973,48 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
             string code = display[i];
             var s = cache.Series.TryGetValue(code, out var found) ? found : new CurrencyTickerSeries();
             bool pos = s.DeltaPct >= 0;
-            var accent = pos ? Solid("#30D158") : Solid("#FF453A");
+            var lineBrush = pos ? Solid("#30D158") : Solid("#FF453A");
+            var pillBg = pos ? Solid("#163322") : Solid("#3B161E");
+            var pillFg = pos ? Solid("#4ADE80") : Solid("#FB7185");
 
             var row = new Grid { Margin = new Thickness(0, 1, 0, 1), VerticalAlignment = VerticalAlignment.Center };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var sym = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            sym.Children.Add(new TextBlock { Text = code, FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.Bold, Foreground = Brushes.White });
-            sym.Children.Add(new TextBlock { Text = $"/{target}", FontFamily = UiFont, FontSize = 8.2, FontWeight = FontWeights.Medium, Foreground = SolidAlpha(108, 255, 255, 255) });
+            var sym = new TextBlock { Text = code, FontFamily = UiFont, FontSize = 11.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(sym, 0);
             row.Children.Add(sym);
 
-            var chart = BuildMiniChart(s.History, accent);
+            var chart = BuildMiniChart(s.History, lineBrush);
             Grid.SetColumn(chart, 1);
             row.Children.Add(chart);
 
             var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            right.Children.Add(new TextBlock
+            right.Children.Add(EnableTabularNums(new TextBlock
             {
                 Text = s.Rate >= 10 ? s.Rate.ToString("0.00", CultureInfo.InvariantCulture) : s.Rate.ToString("0.000", CultureInfo.InvariantCulture),
                 FontFamily = DisplayFont,
-                FontSize = 10.5,
+                FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Brushes.White,
                 HorizontalAlignment = HorizontalAlignment.Right,
-            });
+            }));
             right.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(4),
-                Background = accent,
-                Padding = new Thickness(4, 1, 4, 1),
+                Background = pillBg,
+                Padding = new Thickness(4.5, 1, 4.5, 1),
                 Margin = new Thickness(0, 1.5, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Child = new TextBlock
+                Child = EnableTabularNums(new TextBlock
                 {
                     Text = $"{(pos ? "+" : "")}{s.DeltaPct:0.00}%",
                     FontFamily = UiFont,
-                    FontSize = 7.8,
+                    FontSize = 8.5,
                     FontWeight = FontWeights.Bold,
-                    Foreground = Brushes.White,
-                },
+                    Foreground = pillFg,
+                }),
             });
             Grid.SetColumn(right, 2);
             row.Children.Add(right);
@@ -990,7 +1036,7 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
         double min = pts.Min(), max = pts.Max();
         double span = max - min;
         if (span < 1e-9) span = 1.0;
-        const double w = 36, h = 15;
+        const double w = 34, h = 16;
         var cv = new Canvas { Width = w, Height = h };
         cv.Children.Add(new Line { X1 = 0, Y1 = h / 2, X2 = w, Y2 = h / 2, Stroke = SolidAlpha(46, 255, 255, 255), StrokeThickness = 0.7, StrokeDashArray = new DoubleCollection { 1.5, 2 } });
         var pl = new Polyline { Stroke = stroke, StrokeThickness = 1.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
@@ -1001,7 +1047,7 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
             pl.Points.Add(new Point(x, y));
         }
         cv.Children.Add(pl);
-        return new Viewbox { Width = 36, Height = 15, Stretch = Stretch.Uniform, Child = cv, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        return new Viewbox { Width = 34, Height = 16, Stretch = Stretch.Uniform, Child = cv, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     }
 
     public override void Dispose() => _currency.RatesChanged -= OnRatesChanged;

@@ -6,6 +6,12 @@ internal static class WidgetFactory
 {
     public static IWidgetView Create(string widgetId, ShellController controller, bool isPreview = false)
     {
+        if (widgetId.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)
+            && controller.CustomWidgets.TryGet(widgetId, out var customDef))
+        {
+            return new CustomJsonWidgetView(customDef, controller, isPreview);
+        }
+
         string UnitProvider() =>
             string.Equals(controller.PinnedStore.Settings.WeatherUnit, "f", StringComparison.OrdinalIgnoreCase)
                 ? "f"

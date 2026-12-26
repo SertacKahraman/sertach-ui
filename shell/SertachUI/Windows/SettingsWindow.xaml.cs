@@ -111,16 +111,23 @@ public partial class SettingsWindow : Window
 
         IsVisibleChanged += (_, _) => SyncTelemetryTimer();
 
-        Loaded += (_, _) =>
+        bool _closed = false;
+        RootGrid.Opacity = 0.0;
+        WindowSlideTransform.Y = 8.0;
+        WindowScaleTransform.ScaleX = 1.0;
+        WindowScaleTransform.ScaleY = 1.0;
+        ContentRendered += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            WindowScaleTransform.ScaleX = 1.0;
-            WindowScaleTransform.ScaleY = 1.0;
+            if (_closed) return;
             SpringMotion.AnimateFrom(this, "win.y", 8.0, 0.0, SpringPreset.Smooth, v => WindowSlideTransform.Y = v);
             SpringMotion.AnimateFrom(this, "win.opacity", 0.0, 1.0, SpringPreset.Smooth with { Precision = 0.005 }, v => RootGrid.Opacity = Math.Clamp(v, 0.0, 1.0));
-        };
+        }));
 
+        _controller.Updater.StateChanged += OnUpdaterStateChanged;
         Closed += (_, _) =>
         {
+            _closed = true;
+            _controller.Updater.StateChanged -= OnUpdaterStateChanged;
             _telemetryTimer.Stop();
             _toastTimer.Stop();
             SpringMotion.CancelByOwner(this);
@@ -164,7 +171,7 @@ public partial class SettingsWindow : Window
         TitleText.Text = appTitle;
         SearchPlaceholder.Text = Loc.T("settings.search.placeholder");
         SearchClearBtn.ToolTip = Loc.T("settings.search.clear");
-        SidebarFooterText.Text = "Sertach UI 1.0";
+        SidebarFooterText.Text = $"Sertach UI {AppUpdateService.CurrentVersionText}";
         MinimizeBtn.ToolTip = Loc.T("common.minimize");
         CloseBtn.ToolTip = Loc.T("common.close");
 
@@ -178,6 +185,14 @@ public partial class SettingsWindow : Window
             {
                 ContentScroll.ScrollToVerticalOffset(Math.Min(savedScroll, ContentScroll.ScrollableHeight));
             }));
+        }
+    }
+
+    private void OnUpdaterStateChanged()
+    {
+        if (_activeTab == SettingsTab.About && IsVisible && string.IsNullOrEmpty(_searchQuery))
+        {
+            RefreshView();
         }
     }
 
@@ -210,55 +225,37 @@ public partial class SettingsWindow : Window
 
     private void ResolveSystemAccentColors()
     {
-        Color raw = ReadWindowsAccentColor();
-        var (h, s, _) = RgbToHsl(raw);
+        if (_controller.TryGetWallpaperAccent(_isDark, out var wpAcc))
+        {
+            var (h, s, _) = RgbToHsl(wpAcc);
+            double clampedS = s < 0.08 ? s : Math.Clamp(s, 0.42, 0.90);
+            if (_isDark)
+            {
+                _accentColor = HslToRgb(h, clampedS, 0.68);
+                _accentHoverColor = HslToRgb(h, clampedS, 0.74);
+                _accentInkColor = Color.FromRgb(17, 19, 24);
+            }
+            else
+            {
+                _accentColor = HslToRgb(h, clampedS, 0.39);
+                _accentHoverColor = HslToRgb(h, clampedS, 0.33);
+                _accentInkColor = Colors.White;
+            }
+            return;
+        }
 
-        // Keep muted grays tasteful if user picked an extreme monochrome accent
-        double clampedS = s < 0.08 ? s : Math.Clamp(s, 0.42, 0.90);
         if (_isDark)
         {
-            _accentColor = HslToRgb(h, clampedS, 0.68);
-            _accentHoverColor = HslToRgb(h, clampedS, 0.74);
+            _accentColor = Color.FromRgb(96, 205, 255);
+            _accentHoverColor = Color.FromRgb(122, 214, 255);
             _accentInkColor = Color.FromRgb(17, 19, 24);
         }
         else
         {
-            _accentColor = HslToRgb(h, clampedS, 0.39);
-            _accentHoverColor = HslToRgb(h, clampedS, 0.33);
+            _accentColor = Color.FromRgb(0, 103, 192);
+            _accentHoverColor = Color.FromRgb(22, 122, 214);
             _accentInkColor = Colors.White;
         }
-    }
-
-    private static Color ReadWindowsAccentColor()
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM");
-            if (key?.GetValue("AccentColor") is int rawInt)
-            {
-                uint abgr = unchecked((uint)rawInt);
-                byte r = (byte)(abgr & 0xFF);
-                byte g = (byte)((abgr >> 8) & 0xFF);
-                byte b = (byte)((abgr >> 16) & 0xFF);
-                return Color.FromRgb(r, g, b);
-            }
-        }
-        catch
-        {
-            // Fallback below
-        }
-
-        try
-        {
-            var glass = SystemParameters.WindowGlassColor;
-            if (glass.A > 0) return Color.FromRgb(glass.R, glass.G, glass.B);
-        }
-        catch
-        {
-            // Fallback below
-        }
-
-        return Color.FromRgb(0, 120, 212);
     }
 
     private void ApplyWindowThemeAndChrome()
@@ -280,14 +277,39 @@ public partial class SettingsWindow : Window
                 || TrySetBackdrop(Win32Native.DWMSBT_TRANSIENTWINDOW);
         }
 
-        // Keep root & sidebar transparent when real Mica Alt succeeds so the OS material shines cleanly
-        RootGrid.Background = _hasSystemBackdrop
-            ? Brushes.Transparent
-            : new SolidColorBrush(_isDark ? Color.FromRgb(26, 27, 31) : Color.FromRgb(240, 242, 245));
-
-        ContentPane.Background = new SolidColorBrush(_isDark
-            ? Color.FromArgb(_hasSystemBackdrop ? (byte)184 : (byte)255, 32, 33, 38)
-            : Color.FromArgb(_hasSystemBackdrop ? (byte)234 : (byte)255, 248, 249, 251));
+        // Display two-tone wallpaper gradient when enabled; otherwise restore Sertach UI's original dark/light gradient
+        if (_controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad))
+        {
+            var wp = _controller.GetActiveWallpaperPalette()!;
+            RootGrid.Background = wpGrad;
+            ContentPane.Background = new SolidColorBrush(_isDark
+                ? Color.FromArgb(132, wp.GlassDark.R, wp.GlassDark.G, wp.GlassDark.B)
+                : Color.FromArgb(196, wp.GlassLight.R, wp.GlassLight.G, wp.GlassLight.B));
+        }
+        else
+        {
+            var defaultGrad = new LinearGradientBrush(
+                _isDark
+                    ? new GradientStopCollection
+                    {
+                        new(Color.FromArgb(0xFC, 0x18, 0x19, 0x1D), 0.00),
+                        new(Color.FromArgb(0xFA, 0x1F, 0x20, 0x24), 0.55),
+                        new(Color.FromArgb(0xF6, 0x29, 0x2A, 0x30), 1.00),
+                    }
+                    : new GradientStopCollection
+                    {
+                        new(Color.FromArgb(0xFC, 0xF4, 0xF5, 0xF8), 0.00),
+                        new(Color.FromArgb(0xFA, 0xEC, 0xEE, 0xF2), 0.55),
+                        new(Color.FromArgb(0xF7, 0xE3, 0xE6, 0xEC), 1.00),
+                    },
+                new System.Windows.Point(0, 0),
+                new System.Windows.Point(0, 1));
+            defaultGrad.Freeze();
+            RootGrid.Background = defaultGrad;
+            ContentPane.Background = new SolidColorBrush(_isDark
+                ? Color.FromArgb(132, 28, 30, 36)
+                : Color.FromArgb(196, 244, 245, 248));
+        }
         ContentPane.BorderBrush = new SolidColorBrush(_isDark
             ? Color.FromArgb(22, 255, 255, 255)
             : Color.FromArgb(20, 0, 0, 0));

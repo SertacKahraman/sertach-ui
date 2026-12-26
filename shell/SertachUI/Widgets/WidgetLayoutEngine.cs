@@ -1,4 +1,5 @@
 using SertachUI.Models;
+using SertachUI.Services;
 
 namespace SertachUI.Widgets;
 
@@ -9,7 +10,10 @@ public sealed record WidgetMeta(
     double Height,
     string SizeTag,
     string TitleKey,
-    string DescKey);
+    string DescKey,
+    bool IsCustom = false,
+    string? LiteralTitle = null,
+    string? LiteralDesc = null);
 
 public sealed record LayoutObstacle(
     double X,
@@ -66,14 +70,14 @@ internal static class WidgetLayoutEngine
 {
     public const double DesktopCellW = 92;
     public const double DesktopCellH = 98;
-    public const double DesktopDockZoneH = 64;
+    public static double DesktopDockZoneH => AppBarManager.BottomBarDipHeight;
     public const double DesktopMarginX = 18;
     public const double DesktopMarginY = 18;
 
     public const double WidgetGap = 14;
     public const double WidgetGridPitch = 172;
     public const double WidgetIconGap = 16;
-    public const double WidgetDockZoneH = 64;
+    public static double WidgetDockZoneH => AppBarManager.BottomBarDipHeight;
     private const double SnapThresholdPx = 22;
     private const double WidgetMinEdgePad = 16;
     private const double WidgetSnapEdgePad = 24;
@@ -124,8 +128,24 @@ internal static class WidgetLayoutEngine
         new("photo-frame", "media", 158, 158, "1×1", "widgetLib.photoFrame.title", "widgetLib.photoFrame.desc"),
     };
 
-    public static readonly Dictionary<string, WidgetMeta> Map =
+    public static IReadOnlyList<WidgetMeta> AllCatalog { get; private set; } = Catalog;
+
+    public static Dictionary<string, WidgetMeta> Map { get; private set; } =
         Catalog.ToDictionary(w => w.Id, StringComparer.OrdinalIgnoreCase);
+
+    public static void SyncCustomWidgets(IEnumerable<WidgetMeta> customMetas)
+    {
+        var combined = new List<WidgetMeta>(Catalog);
+        var map = Catalog.ToDictionary(w => w.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var meta in customMetas)
+        {
+            if (map.ContainsKey(meta.Id)) continue;
+            combined.Add(meta);
+            map[meta.Id] = meta;
+        }
+        AllCatalog = combined;
+        Map = map;
+    }
 
     public static DesktopGridMetrics ComputeDesktopGridMetrics(double viewportW, double viewportH, bool inverted)
     {

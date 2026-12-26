@@ -45,6 +45,7 @@ public partial class DesktopSurfaceWindow : Window
     private string[]? _activeDragPaths;
     private WidgetGalleryWindow? _galleryWindow;
     private DateTime _lastGalleryClosedUtc = DateTime.MinValue;
+    private string _lastDesktopIconsSignature = string.Empty;
 
     // Marquee rubber-band selection
     private bool _marqueeActive;
@@ -142,6 +143,7 @@ public partial class DesktopSurfaceWindow : Window
         _controller.NativeDesktopRenameRequested += OnControllerRenameRequested;
         _controller.NativeDesktopRefreshPulseRequested += TriggerRefreshPulse;
         _controller.NativeOpenWidgetGalleryRequested += OpenWidgetGalleryWindow;
+        _controller.CustomWidgetReloaded += OnCustomWidgetReloaded;
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -237,7 +239,13 @@ public partial class DesktopSurfaceWindow : Window
     {
         if (_disposed) return;
         RebuildWidgets();
-        RebuildIconsLayout();
+        var s = _controller.PinnedStore.Settings;
+        string sig = $"{s.ShowDesktopIcons}|{s.InvertedLayout}|{s.ShowDesktopWidgets}|{s.TopBarSize}|{s.DockSize}|{string.Join(",", _currentWidgetRects.Select(r => $"{r.Id}:{r.X:F0},{r.Y:F0}"))}";
+        if (sig != _lastDesktopIconsSignature)
+        {
+            _lastDesktopIconsSignature = sig;
+            RebuildIconsLayout();
+        }
         foreach (var entry in _widgetEntries.Values) entry.View.OnLocaleOrSettingsUpdated();
         UpdateWidgetClockTimerState();
     }
@@ -294,7 +302,7 @@ public partial class DesktopSurfaceWindow : Window
     private void OpenWidgetGalleryWindow()
     {
         if (_disposed) return;
-        if (_galleryWindow != null)
+        if (_galleryWindow is { IsVisible: true })
         {
             if (!_galleryWindow.IsClosing)
             {
@@ -304,14 +312,16 @@ public partial class DesktopSurfaceWindow : Window
         }
         if ((DateTime.UtcNow - _lastGalleryClosedUtc).TotalMilliseconds < 280) return;
 
-        _galleryWindow = new WidgetGalleryWindow(_controller, CanFitWidget);
-        _galleryWindow.Closed += (_, _) =>
+        if (_galleryWindow == null)
         {
-            _lastGalleryClosedUtc = DateTime.UtcNow;
-            _galleryWindow = null;
-        };
-        _galleryWindow.Show();
-        _galleryWindow.Activate();
+            _galleryWindow = new WidgetGalleryWindow(_controller, CanFitWidget);
+            _galleryWindow.Hidden += () =>
+            {
+                _lastGalleryClosedUtc = DateTime.UtcNow;
+                _controller.ScheduleIdleMemoryTrim(2500);
+            };
+        }
+        _galleryWindow.ShowGallery();
     }
 
     private bool IsContextMenuLightTheme() =>
@@ -479,9 +489,16 @@ public partial class DesktopSurfaceWindow : Window
             return;
         }
         e.Handled = true;
+        bool canMove = (e.AllowedEffects & DragDropEffects.Move) != 0;
+        bool canCopy = (e.AllowedEffects & DragDropEffects.Copy) != 0;
+        bool canLink = (e.AllowedEffects & DragDropEffects.Link) != 0;
         bool ctrl = (e.KeyStates & DragDropKeyStates.ControlKey) != 0;
         bool alt = (e.KeyStates & DragDropKeyStates.AltKey) != 0;
-        e.Effects = ctrl ? DragDropEffects.Copy : alt ? DragDropEffects.Link : DragDropEffects.Move;
+        if ((ctrl || !canMove) && canCopy) e.Effects = DragDropEffects.Copy;
+        else if (alt && canLink) e.Effects = DragDropEffects.Link;
+        else if (canMove) e.Effects = DragDropEffects.Move;
+        else if (canCopy) e.Effects = DragDropEffects.Copy;
+        else e.Effects = DragDropEffects.None;
 
         var slot = ResolveExternalDrop(e.GetPosition(RootSurface));
         if (_externalDropHighlight != null)
@@ -511,9 +528,10 @@ public partial class DesktopSurfaceWindow : Window
         bool ctrl = (e.KeyStates & DragDropKeyStates.ControlKey) != 0;
         bool shift = (e.KeyStates & DragDropKeyStates.ShiftKey) != 0;
         bool alt = (e.KeyStates & DragDropKeyStates.AltKey) != 0;
+        bool forceCopy = ctrl || (e.AllowedEffects & DragDropEffects.Move) == 0;
 
         _controller.DesktopItems.HandleExternalFileDrop(
-            files, slot.Col, slot.Row, slot.MaxCols, slot.MaxRows, slot.TargetFolder, ctrl, shift, alt);
+            files, slot.Col, slot.Row, slot.MaxCols, slot.MaxRows, slot.TargetFolder, forceCopy, shift, alt);
     }
 
     // ─── Outbound Native Windows Shell OLE Drag-and-Drop ────────────────────────
@@ -572,6 +590,10 @@ public partial class DesktopSurfaceWindow : Window
         IntPtr root = Win32Native.GetAncestor(underHwnd, Win32Native.GA_ROOT);
         if (root == IntPtr.Zero) root = underHwnd;
         if (root == _hwnd) return false;
+
+        // Allow dragging desktop icons directly onto the Dynamic Island File Shelf (Faz 3)
+        IntPtr islandHwnd = _controller.DynamicIsland.WindowHandle;
+        if (islandHwnd != IntPtr.Zero && root == islandHwnd) return true;
 
         Win32Native.GetWindowThreadProcessId(root, out uint rootPid);
         if (rootPid == 0 || rootPid == _ownProcessId) return false;
@@ -800,7 +822,7 @@ public partial class DesktopSurfaceWindow : Window
         _disposed = true;
         _outboundDragTimer.Stop();
         _widgetClockTimer.Stop();
-        _galleryWindow?.Close();
+        _galleryWindow?.ForceCloseForShutdown();
         _contextMenuHost.Dispose();
         DisposeAllWidgets();
 
@@ -813,5 +835,6 @@ public partial class DesktopSurfaceWindow : Window
         _controller.NativeDesktopRenameRequested -= OnControllerRenameRequested;
         _controller.NativeDesktopRefreshPulseRequested -= TriggerRefreshPulse;
         _controller.NativeOpenWidgetGalleryRequested -= OpenWidgetGalleryWindow;
+        _controller.CustomWidgetReloaded -= OnCustomWidgetReloaded;
     }
 }

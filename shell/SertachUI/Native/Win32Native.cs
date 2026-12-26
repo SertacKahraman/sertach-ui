@@ -59,6 +59,10 @@ internal static class Win32Native
     public const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
     public const uint DBT_DEVTYP_VOLUME = 0x00000002;
     public const int WH_KEYBOARD_LL = 13;
+    public const int WH_MOUSE_LL = 14;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_RBUTTONDOWN = 0x0204;
+    public const uint WM_MBUTTONDOWN = 0x0207;
     public const int VK_CAPITAL = 0x14;
 
     public const int ICON_SMALL = 0;
@@ -109,6 +113,7 @@ internal static class Win32Native
     public const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
 
     // WinEventHook constants
+    public const uint EVENT_SYSTEM_ALERT = 0x0002;
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
@@ -156,6 +161,7 @@ internal static class Win32Native
     public const ushort VK_A = 0x41;
     public const ushort VK_N = 0x4E;
     public const ushort VK_V = 0x56;
+    public const ushort VK_SNAPSHOT = 0x2C;
 
     // SHGetFileInfo & Shell ImageList
     public const uint SHGFI_ICON = 0x000000100;
@@ -412,6 +418,9 @@ internal static class Win32Native
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetClipboardOwner();
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
@@ -549,6 +558,7 @@ internal static class Win32Native
         out uint dpiY);
 
     public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+    public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct DEV_BROADCAST_HDR
@@ -584,8 +594,42 @@ internal static class Win32Native
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint RegisterClipboardFormat(string lpszFormat);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool IsClipboardFormatAvailable(uint format);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr GetClipboardData(uint uFormat);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GlobalUnlock(IntPtr hMem);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool UnhookWindowsHookEx(IntPtr hhk);
@@ -918,6 +962,18 @@ internal static class Win32Native
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr hObject);
 
+    // Advapi32 (kernel-signaled registry change notification, 0% idle CPU)
+    public const uint REG_NOTIFY_CHANGE_NAME = 0x00000001u;
+    public const uint REG_NOTIFY_CHANGE_LAST_SET = 0x00000004u;
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern int RegNotifyChangeKeyValue(
+        IntPtr hKey,
+        bool bWatchSubtree,
+        uint dwNotifyFilter,
+        IntPtr hEvent,
+        bool fAsynchronous);
+
     // WlanAPI (zero-subprocess real Wi-Fi SSID & signal quality)
     public const int WLAN_INTF_OPCODE_RADIO_STATE = 4;
     public const int WLAN_INTF_OPCODE_CURRENT_CONNECTION = 7;
@@ -1147,15 +1203,6 @@ internal static class Win32Native
     // Helpers
     public static void SetTransparentSurface(IntPtr hwnd, bool acrylic, uint abgrTint)
     {
-        var margins = new MARGINS(-1);
-        DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-        // Remove Windows 11 automatic 1px window border & rounded corner clipping on edge-to-edge bar
-        int noBorder = DWMWA_COLOR_NONE;
-        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref noBorder, sizeof(int));
-        int squareCorners = DWMWCP_DONOTROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref squareCorners, sizeof(int));
-
         var accent = new AccentPolicy
         {
             AccentState = acrylic ? AccentState.ACCENT_ENABLE_ACRYLICBLURBEHIND : AccentState.ACCENT_DISABLED,
@@ -1163,6 +1210,18 @@ internal static class Win32Native
             GradientColor = acrylic ? abgrTint : 0u,
             AnimationId = 0,
         };
+
+        if (acrylic)
+        {
+            var margins = new MARGINS(-1);
+            DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+            // Remove Windows 11 automatic 1px window border & rounded corner clipping on edge-to-edge bar
+            int noBorder = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref noBorder, sizeof(int));
+            int squareCorners = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref squareCorners, sizeof(int));
+        }
 
         int size = Marshal.SizeOf(accent);
         IntPtr ptr = Marshal.AllocHGlobal(size);
@@ -1180,6 +1239,27 @@ internal static class Win32Native
         finally
         {
             Marshal.FreeHGlobal(ptr);
+        }
+
+        if (!acrylic)
+        {
+            // Reset and re-extend DWM glass margins after disabling acrylic so DWM
+            // does not short-circuit and leave the non-layered HWND backing opaque black.
+            var zero = new MARGINS(0);
+            DwmExtendFrameIntoClientArea(hwnd, ref zero);
+            var full = new MARGINS(-1);
+            DwmExtendFrameIntoClientArea(hwnd, ref full);
+
+            int noBorder = DWMWA_COLOR_NONE;
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref noBorder, sizeof(int));
+            int squareCorners = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref squareCorners, sizeof(int));
+
+            SetWindowPos(
+                hwnd,
+                IntPtr.Zero,
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
 
@@ -1221,8 +1301,96 @@ internal static class Win32Native
         SendInput((uint)array.Length, array, Marshal.SizeOf<INPUT>());
     }
 
+    public const int HSHELL_FLASH = 0x8006;
+
+    public enum QUERY_USER_NOTIFICATION_STATE
+    {
+        QUNS_NOT_PRESENT = 1,
+        QUNS_BUSY = 2,
+        QUNS_RUNNING_D3D_FULL_SCREEN = 3,
+        QUNS_PRESENTATION_MODE = 4,
+        QUNS_ACCEPTS_NOTIFICATIONS = 5,
+        QUNS_QUIET_TIME = 6,
+        QUNS_APP = 7,
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINDOWPLACEMENT
+    {
+        public int length;
+        public int flags;
+        public int showCmd;
+        public POINT ptMinPosition;
+        public POINT ptMaxPosition;
+        public RECT rcNormalPosition;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool RegisterShellHookWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool DeregisterShellHookWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string lpString);
+
+    [DllImport("shell32.dll")]
+    public static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE pquns);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPlacement(IntPtr hWnd, [In] ref WINDOWPLACEMENT lpwndpl);
+
+    public const uint SPI_GETDESKWALLPAPER = 0x0073;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    public struct PHYSICAL_MONITOR
+    {
+        public IntPtr hPhysicalMonitor;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szPhysicalMonitorDescription;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, StringBuilder pvParam, uint fWinIni);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool GetPhysicalMonitorsFromHMONITOR(
+        IntPtr hMonitor,
+        uint dwPhysicalMonitorArraySize,
+        [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool GetMonitorBrightness(
+        IntPtr hMonitor,
+        out uint pdwMinimumBrightness,
+        out uint pdwCurrentBrightness,
+        out uint pdwMaximumBrightness);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool DestroyPhysicalMonitors(
+        uint dwPhysicalMonitorArraySize,
+        [In] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+    public const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetCurrentPackageFullName(ref int packageFullNameLength, StringBuilder? packageFullName);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool K32EmptyWorkingSet(IntPtr hProcess);
 
     public static string? GetProcessExecutablePath(uint pid)
     {

@@ -107,7 +107,10 @@
                         Click="WidgetsBtn_Click"
                         MouseEnter="WidgetsBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
-                    <Canvas Width="12" Height="12">
+                    <Canvas x:Name="WidgetsIcon" Width="12" Height="12">
+                        <Canvas.LayoutTransform>
+                            <ScaleTransform x:Name="WidgetsIconScale" ScaleX="1" ScaleY="1" />
+                        </Canvas.LayoutTransform>
                         <Rectangle Canvas.Left="0.5" Canvas.Top="0.5" Width="4.6" Height="4.6" RadiusX="1.1" RadiusY="1.1" StrokeThickness="1.35" Stroke="{Binding Foreground, ElementName=WidgetsBtn}" />
                         <Rectangle Canvas.Left="6.9" Canvas.Top="0.5" Width="4.6" Height="4.6" RadiusX="1.1" RadiusY="1.1" StrokeThickness="1.35" Stroke="{Binding Foreground, ElementName=WidgetsBtn}" />
                         <Rectangle Canvas.Left="0.5" Canvas.Top="6.9" Width="4.6" Height="4.6" RadiusX="1.1" RadiusY="1.1" StrokeThickness="1.35" Stroke="{Binding Foreground, ElementName=WidgetsBtn}" />
@@ -123,7 +126,8 @@
                         Click="ScreenshotBtn_Click"
                         MouseEnter="ScreenshotBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
-                    <TextBlock Text="&#xE8C6;"
+                    <TextBlock x:Name="ScreenshotGlyph"
+                               Text="&#xE8C6;"
                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                FontSize="12.5"
                                Foreground="{Binding Foreground, ElementName=ScreenshotBtn}" />
@@ -156,6 +160,9 @@
                         MouseLeave="BarItem_MouseLeave">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="5,0">
                         <Grid Width="23" Height="11" VerticalAlignment="Center">
+                            <Grid.LayoutTransform>
+                                <ScaleTransform x:Name="BatteryIconScale" ScaleX="1" ScaleY="1" />
+                            </Grid.LayoutTransform>
                             <Border x:Name="BatteryShell"
                                     Width="20.5"
                                     Height="10.5"
@@ -175,14 +182,17 @@
                                     VerticalAlignment="Center"
                                     CornerRadius="0,1,1,0" />
                         </Grid>
-                        <TextBlock x:Name="BatteryBolt"
-                                   Text="&#xE945;"
-                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                   FontSize="9.5"
-                                   Foreground="#34D399"
-                                   Margin="2,0,0,0"
-                                   VerticalAlignment="Center"
-                                   Visibility="Collapsed" />
+                        <Viewbox x:Name="BatteryBolt"
+                                 Width="8"
+                                 Height="10.5"
+                                 Margin="2.5,0,0,0"
+                                 Stretch="Uniform"
+                                 VerticalAlignment="Center"
+                                 Visibility="Collapsed">
+                            <Path x:Name="BatteryBoltPath"
+                                  Data="M6.8,0.4 L1.2,6.4 H5.0 L3.6,11.6 L9.8,5.1 H5.9 Z"
+                                  Fill="#34D399" />
+                        </Viewbox>
                     </StackPanel>
                 </Button>
 
@@ -194,28 +204,34 @@
                         Click="NetworkBtn_Click"
                         MouseEnter="NetworkBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
-                    <Grid Width="15" Height="15" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock x:Name="NetworkFallbackGlyph"
                                    Text="&#xEB5E;"
                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                   FontSize="12.5"
+                                   FontSize="13"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
                                    Foreground="{Binding Foreground, ElementName=NetworkBtn}" />
-                        <Canvas x:Name="WifiSvgCanvas"
-                                Width="14"
-                                Height="14"
-                                Visibility="Collapsed"
-                                VerticalAlignment="Center"
-                                HorizontalAlignment="Center">
-                            <Canvas.RenderTransform>
-                                <ScaleTransform ScaleX="0.58" ScaleY="0.58" />
-                            </Canvas.RenderTransform>
-                            <Path x:Name="WifiArcOuter" Data="M2,8.82 A15,15 0 0 1 22,8.82" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="2.2" Stroke="{Binding Foreground, ElementName=NetworkBtn}" />
-                            <Path x:Name="WifiArcMid" Data="M5,12.86 A10,10 0 0 1 19,12.86" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="2.2" Stroke="{Binding Foreground, ElementName=NetworkBtn}" />
-                            <Path x:Name="WifiArcInner" Data="M8.5,16.43 A5,5 0 0 1 15.5,16.43" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeThickness="2.2" Stroke="{Binding Foreground, ElementName=NetworkBtn}" />
-                            <Ellipse Canvas.Left="10.7" Canvas.Top="18.7" Width="2.6" Height="2.6" Fill="{Binding Foreground, ElementName=NetworkBtn}" />
-                        </Canvas>
+                        <Grid x:Name="WifiGlyphHost"
+                              Visibility="Collapsed"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center">
+                            <TextBlock x:Name="WifiBaseGlyph"
+                                       Text="&#xE701;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="13"
+                                       Opacity="0.26"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, ElementName=NetworkBtn}" />
+                            <TextBlock x:Name="WifiActiveGlyph"
+                                       Text="&#xE701;"
+                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                       FontSize="13"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, ElementName=NetworkBtn}" />
+                        </Grid>
                     </Grid>
                 </Button>
 
@@ -227,7 +243,8 @@
                         Click="SearchBtn_Click"
                         MouseEnter="SearchBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
-                    <TextBlock Text="&#xE721;"
+                    <TextBlock x:Name="SearchGlyph"
+                               Text="&#xE721;"
                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                FontSize="12"
                                Foreground="{Binding Foreground, ElementName=SearchBtn}" />
@@ -242,6 +259,9 @@
                         MouseEnter="ControlCenterBtn_MouseEnter"
                         MouseLeave="BarItem_MouseLeave">
                     <Canvas Width="14" Height="14">
+                        <Canvas.LayoutTransform>
+                            <ScaleTransform x:Name="ControlCenterIconScale" ScaleX="1" ScaleY="1" />
+                        </Canvas.LayoutTransform>
                         <Rectangle Canvas.Left="1" Canvas.Top="1.8" Width="12" Height="4.4" RadiusX="2.2" RadiusY="2.2" StrokeThickness="1.2" Stroke="{Binding Foreground, ElementName=ControlCenterBtn}" />
                         <Ellipse Canvas.Left="2.7" Canvas.Top="2.9" Width="2.2" Height="2.2" Fill="{Binding Foreground, ElementName=ControlCenterBtn}" />
                         <Rectangle x:Name="CcBottomPill" Canvas.Left="1" Canvas.Top="7.8" Width="12" Height="4.4" RadiusX="2.2" RadiusY="2.2" StrokeThickness="1.2" Stroke="{Binding Foreground, ElementName=ControlCenterBtn}" />
@@ -263,21 +283,24 @@
                                    FontWeight="Medium"
                                    VerticalAlignment="Center"
                                    Foreground="{Binding Foreground, ElementName=ClockBtn}" />
-                        <TextBlock x:Name="DndIndicatorGlyph"
-                                   Text="&#xE708;"
-                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                   FontSize="10"
-                                   Margin="5,0,0,0"
-                                   VerticalAlignment="Center"
-                                   RenderTransformOrigin="0.5,0.5"
-                                   Visibility="Collapsed">
-                            <TextBlock.RenderTransform>
+                        <Viewbox x:Name="DndIndicatorGlyph"
+                                 Width="10.5"
+                                 Height="10.5"
+                                 Margin="5,0,0,0"
+                                 Stretch="Uniform"
+                                 VerticalAlignment="Center"
+                                 RenderTransformOrigin="0.5,0.5"
+                                 Visibility="Collapsed">
+                            <Viewbox.RenderTransform>
                                 <TransformGroup>
                                     <ScaleTransform x:Name="DndIndicatorScale" ScaleX="1" ScaleY="1" />
                                     <RotateTransform x:Name="DndIndicatorRotate" Angle="0" />
                                 </TransformGroup>
-                            </TextBlock.RenderTransform>
-                        </TextBlock>
+                            </Viewbox.RenderTransform>
+                            <Path x:Name="DndIndicatorPath"
+                                  Data="M11.6,1.5 A8.5,8.5 0 1,0 18.8,13.6 A6.8,6.8 0 0,1 11.6,1.5 Z"
+                                  Fill="#A5B4FC" />
+                        </Viewbox>
                         <Ellipse x:Name="NotifUnreadDot"
                                  Width="5"
                                  Height="5"

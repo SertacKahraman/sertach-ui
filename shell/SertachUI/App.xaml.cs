@@ -19,6 +19,7 @@ public partial class App : System.Windows.Application
     private NativeDockWindow? _bottomDockWindow;
     private NotifyIcon? _trayIcon;
     private Icon? _trayIconAsset;
+    private Action? _locChangedHandler;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -50,8 +51,21 @@ public partial class App : System.Windows.Application
             _singleInstanceMutex.ReleaseMutex();
             _singleInstanceMutex.Dispose();
             _singleInstanceMutex = null;
+            string startupErrorMsg;
+            try
+            {
+                startupErrorMsg = Loc.T("app.startupFailed", ex.Message);
+            }
+            catch
+            {
+                startupErrorMsg = $"Sertach UI could not start:\n{ex.Message}";
+            }
+            if (string.IsNullOrWhiteSpace(startupErrorMsg) || startupErrorMsg == "app.startupFailed")
+            {
+                startupErrorMsg = $"Sertach UI could not start:\n{ex.Message}";
+            }
             System.Windows.MessageBox.Show(
-                $"Sertach UI başlatılamadı:\n{ex.Message}",
+                startupErrorMsg,
                 "Sertach UI",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -99,6 +113,7 @@ public partial class App : System.Windows.Application
         _topBarWindow.Show();
         _bottomDockWindow.Show();
         _controller.StartTracking();
+        AppUpdateService.MarkStartupHealthy();
     }
 
     private static void RequestExistingInstanceShutdown()
@@ -153,7 +168,8 @@ public partial class App : System.Windows.Application
         };
         _trayIcon.DoubleClick += (_, _) => _controller?.OpenSettingsWindow(0);
         RebuildRecoveryTrayMenu();
-        Loc.Changed += () => Dispatcher.BeginInvoke(RebuildRecoveryTrayMenu);
+        _locChangedHandler = () => Dispatcher.BeginInvoke(RebuildRecoveryTrayMenu);
+        Loc.Changed += _locChangedHandler;
     }
 
     private void RebuildRecoveryTrayMenu()
@@ -215,6 +231,11 @@ public partial class App : System.Windows.Application
 
     private void CleanupBeforeExit()
     {
+        if (_locChangedHandler != null)
+        {
+            Loc.Changed -= _locChangedHandler;
+            _locChangedHandler = null;
+        }
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;

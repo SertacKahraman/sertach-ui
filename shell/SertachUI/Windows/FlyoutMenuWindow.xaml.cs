@@ -28,6 +28,8 @@ public partial class FlyoutMenuWindow : Window
     private bool _isClosing;
     private int _closeSeq;
     private bool _openBelow;
+    private bool _hasRenderedOnce;
+    private int _openSeq;
 
     public Func<bool>? ShouldDeferDeactivateClose { get; set; }
 
@@ -69,7 +71,11 @@ public partial class FlyoutMenuWindow : Window
                 HideAnimated();
             }
         };
-        Closed += (_, _) => SpringMotion.CancelByOwner(this);
+        Closed += (_, _) =>
+        {
+            _deferredHideTimer.Stop();
+            SpringMotion.CancelByOwner(this);
+        };
     }
 
     private void HideAnimated()
@@ -77,6 +83,7 @@ public partial class FlyoutMenuWindow : Window
         if (!IsVisible || _isClosing) return;
         _isClosing = true;
         int seq = ++_closeSeq;
+        _openSeq++;
         SpringMotion.CancelByOwner(this);
 
         double exitY = _openBelow ? -12.0 : 12.0;
@@ -87,12 +94,12 @@ public partial class FlyoutMenuWindow : Window
             CardScale.ScaleY = v;
         });
         SpringMotion.Animate(this, "menu.y", CardSlide.Y, exitY, SpringPreset.Dismiss, v => CardSlide.Y = v, initialVelocity: exitVelY);
-        SpringMotion.Animate(this, "menu.op", CardBorder.Opacity, 0.0, SpringPreset.Dismiss with { Precision = 0.015 }, v => CardBorder.Opacity = Math.Clamp(v, 0.0, 1.0), () =>
+        SpringMotion.Animate(this, "menu.op", CardFrame.Opacity, 0.0, SpringPreset.Dismiss with { Precision = 0.015 }, v => CardFrame.Opacity = Math.Clamp(v, 0.0, 1.0), () =>
         {
             if (!_isClosing || seq != _closeSeq) return;
             _isClosing = false;
             Hide();
-            CardBorder.Opacity = 1.0;
+            CardFrame.Opacity = 1.0;
             CardScale.ScaleX = 1.0;
             CardScale.ScaleY = 1.0;
             CardSlide.Y = 0.0;
@@ -112,6 +119,7 @@ public partial class FlyoutMenuWindow : Window
         _deferredHideTimer.Stop();
         _isClosing = false;
         _closeSeq++;
+        int openSeq = ++_openSeq;
         _openBelow = openBelow;
         SpringMotion.CancelByOwner(this);
         MenuStack.Children.Clear();
@@ -191,16 +199,39 @@ public partial class FlyoutMenuWindow : Window
             ? Math.Clamp(barEdgeDipY + 5, minY, Math.Max(minY, mon.DipBottom - h - 10))
             : Math.Max(minY, barEdgeDipY - h - 8);
 
-        CardBorder.RenderTransformOrigin = openBelow
+        CardFrame.RenderTransformOrigin = openBelow
             ? new System.Windows.Point(0.5, 0.0)
             : new System.Windows.Point(0.5, 1.0);
-        SpringMotion.AnimateFrom(this, "menu.scale", 0.965, 1.0, SpringPreset.Snappy with { Precision = 0.002 }, v =>
+        double startY = openBelow ? -10.0 : 10.0;
+        CardFrame.Opacity = 0.0;
+        CardScale.ScaleX = 0.965;
+        CardScale.ScaleY = 0.965;
+        CardSlide.Y = startY;
+
+        void StartEntranceSprings()
         {
-            CardScale.ScaleX = v;
-            CardScale.ScaleY = v;
-        });
-        SpringMotion.AnimateFrom(this, "menu.y", openBelow ? -10.0 : 10.0, 0.0, SpringPreset.Snappy, v => CardSlide.Y = v);
-        SpringMotion.AnimateFrom(this, "menu.op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.004 }, v => CardBorder.Opacity = Math.Clamp(v, 0.0, 1.0));
+            SpringMotion.AnimateFrom(this, "menu.scale", 0.965, 1.0, SpringPreset.Snappy with { Precision = 0.002 }, v =>
+            {
+                CardScale.ScaleX = v;
+                CardScale.ScaleY = v;
+            });
+            SpringMotion.AnimateFrom(this, "menu.y", startY, 0.0, SpringPreset.Snappy, v => CardSlide.Y = v);
+            SpringMotion.AnimateFrom(this, "menu.op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.004 }, v => CardFrame.Opacity = Math.Clamp(v, 0.0, 1.0));
+        }
+
+        if (!_hasRenderedOnce)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!IsVisible || _isClosing || openSeq != _openSeq) return;
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }));
+        }
+        else
+        {
+            StartEntranceSprings();
+        }
         Activate();
     }
 
@@ -264,8 +295,9 @@ public partial class FlyoutMenuWindow : Window
             SpringMotion.CancelByOwner(this);
             _isClosing = false;
             _closeSeq++;
+            _openSeq++;
             Hide();
-            CardBorder.Opacity = 1.0;
+            CardFrame.Opacity = 1.0;
             CardScale.ScaleX = 1.0;
             CardScale.ScaleY = 1.0;
             CardSlide.Y = 0.0;

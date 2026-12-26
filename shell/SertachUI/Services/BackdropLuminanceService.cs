@@ -8,17 +8,34 @@ namespace SertachUI.Services;
 internal readonly record struct ZoneLuminanceState(
     bool LeftLightBackdrop,
     bool CenterLightBackdrop,
-    bool RightLightBackdrop);
+    bool RightLightBackdrop,
+    bool LeftBusyBackdrop = false,
+    bool RightBusyBackdrop = false,
+    double LeftMeanLum = 0.0,
+    double RightMeanLum = 0.0);
 
 /// <summary>
 /// Samples tiny 2px edge strips behind the 100% transparent navbar (top/bottom margins free of text/icons)
-/// using LockBits direct memory read (zero per-pixel GetPixel overhead) and hysteresis so icons/text
-/// adapt cleanly between crisp white and dark charcoal with negligible CPU cost.
+/// using LockBits direct memory read (zero per-pixel GetPixel overhead), WCAG 2.1 linearized relative
+/// luminance, per-zone variance detection, and hysteresis so icons/text stay legible across every wallpaper.
 /// </summary>
 internal sealed class BackdropLuminanceService : IDisposable
 {
-    private const double SwitchToDarkFgThreshold = 0.56;
-    private const double SwitchToLightFgThreshold = 0.44;
+    private const double SwitchToDarkFgThreshold = 0.50;
+    private const double SwitchToLightFgThreshold = 0.40;
+
+    private static readonly double[] SrgbToLinear = BuildSrgbLookup();
+
+    private static double[] BuildSrgbLookup()
+    {
+        var lut = new double[256];
+        for (int i = 0; i < 256; i++)
+        {
+            double c = i / 255.0;
+            lut[i] = c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        return lut;
+    }
 
     private Bitmap? _stripBitmap;
     private byte[]? _pixelBuffer;
@@ -79,20 +96,22 @@ internal sealed class BackdropLuminanceService : IDisposable
                 _stripBitmap.UnlockBits(data);
             }
 
-            int leftEnd = Math.Min(220, width / 4);
+            int leftEnd = width < 700 ? Math.Max(120, width / 3) : Math.Min(220, width / 4);
             int centerStart = width / 3;
             int centerEnd = (width * 2) / 3;
             int rightStart = Math.Max(width - 360, (width * 3) / 4);
 
-            double leftLum = AverageRegionLuminance(_pixelBuffer, stride, width, 10, leftEnd);
-            double centerLum = AverageRegionLuminance(_pixelBuffer, stride, width, centerStart, centerEnd);
-            double rightLum = AverageRegionLuminance(_pixelBuffer, stride, width, rightStart, width - 10);
+            var (leftLum, leftStd) = MeasureRegion(_pixelBuffer, stride, width, 10, leftEnd);
+            var (centerLum, centerStd) = MeasureRegion(_pixelBuffer, stride, width, centerStart, centerEnd);
+            var (rightLum, rightStd) = MeasureRegion(_pixelBuffer, stride, width, rightStart, width - 10);
 
-            bool nextLeft = ApplyHysteresis(Current.LeftLightBackdrop, leftLum);
-            bool nextCenter = ApplyHysteresis(Current.CenterLightBackdrop, centerLum);
-            bool nextRight = ApplyHysteresis(Current.RightLightBackdrop, rightLum);
+            bool nextLeft = ApplyHysteresis(Current.LeftLightBackdrop, leftLum, leftStd);
+            bool nextCenter = ApplyHysteresis(Current.CenterLightBackdrop, centerLum, centerStd);
+            bool nextRight = ApplyHysteresis(Current.RightLightBackdrop, rightLum, rightStd);
+            bool nextLeftBusy = IsBusyZone(leftLum, leftStd);
+            bool nextRightBusy = IsBusyZone(rightLum, rightStd);
 
-            var next = new ZoneLuminanceState(nextLeft, nextCenter, nextRight);
+            var next = new ZoneLuminanceState(nextLeft, nextCenter, nextRight, nextLeftBusy, nextRightBusy, leftLum, rightLum);
             if (next != Current)
             {
                 Current = next;
@@ -107,20 +126,26 @@ internal sealed class BackdropLuminanceService : IDisposable
         return false;
     }
 
-    private static bool ApplyHysteresis(bool currentlyLightBackdrop, double lum)
+    private static bool IsBusyZone(double meanLum, double stdDev) =>
+        (meanLum >= 0.20 && meanLum <= 0.62) || stdDev > 0.12;
+
+    private static bool ApplyHysteresis(bool currentlyLightBackdrop, double lum, double stdDev)
     {
+        // Split light/dark zones (e.g. bright patch next to dark rust) stay in white-fg mode with subtle top fade
+        if (stdDev > 0.14 && lum < 0.62) return false;
         if (!currentlyLightBackdrop && lum > SwitchToDarkFgThreshold) return true;
         if (currentlyLightBackdrop && lum < SwitchToLightFgThreshold) return false;
         return currentlyLightBackdrop;
     }
 
-    private static double AverageRegionLuminance(byte[] bgra, int stride, int width, int xStart, int xEnd)
+    private static (double Mean, double StdDev) MeasureRegion(byte[] bgra, int stride, int width, int xStart, int xEnd)
     {
         int start = Math.Clamp(xStart, 0, width - 1);
         int end = Math.Clamp(xEnd, start + 1, width);
         int step = Math.Max(4, (end - start) / 20);
 
         double sum = 0;
+        double sumSq = 0;
         int count = 0;
 
         for (int y = 0; y < 4; y++)
@@ -129,15 +154,19 @@ internal sealed class BackdropLuminanceService : IDisposable
             for (int x = start; x < end; x += step)
             {
                 int idx = rowBase + (x << 2);
-                byte b = bgra[idx];
-                byte g = bgra[idx + 1];
-                byte r = bgra[idx + 2];
-                sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                double lum = 0.2126 * SrgbToLinear[bgra[idx + 2]]
+                    + 0.7152 * SrgbToLinear[bgra[idx + 1]]
+                    + 0.0722 * SrgbToLinear[bgra[idx]];
+                sum += lum;
+                sumSq += lum * lum;
                 count++;
             }
         }
 
-        return count > 0 ? sum / count : 0.0;
+        if (count == 0) return (0.0, 0.0);
+        double mean = sum / count;
+        double variance = Math.Max(0.0, (sumSq / count) - mean * mean);
+        return (mean, Math.Sqrt(variance));
     }
 
     public void Dispose()

@@ -38,16 +38,6 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
         "M2.5,3.6 C2.5,2.44 3.44,1.5 4.6,1.5 H5.0 C6.16,1.5 7.1,2.44 7.1,3.6 V16.4 C7.1,17.56 6.16,18.5 5.0,18.5 H4.6 C3.44,18.5 2.5,17.56 2.5,16.4 Z " +
         "M10.9,3.6 C10.9,2.44 11.84,1.5 13.0,1.5 H13.4 C14.56,1.5 15.5,2.44 15.5,3.6 V16.4 C15.5,17.56 14.56,18.5 13.4,18.5 H13.0 C11.84,18.5 10.9,17.56 10.9,16.4 Z";
 
-    private static readonly DropShadowEffect TextShadow = Freeze(new DropShadowEffect
-    {
-        Color = Colors.Black,
-        BlurRadius = 6,
-        ShadowDepth = 1.2,
-        Direction = 270,
-        Opacity = 0.52,
-        RenderingBias = RenderingBias.Performance,
-    });
-
     private readonly ShellController _controller;
     private readonly bool _isPreview;
     private readonly RoundedCard _card;
@@ -194,7 +184,6 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
             FontWeight = FontWeights.Bold,
             Foreground = Brushes.White,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Effect = TextShadow,
         };
         _artistText = new TextBlock
         {
@@ -204,7 +193,6 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
             Foreground = SolidAlpha(224, 255, 255, 255),
             Margin = new Thickness(0, 2, 0, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Effect = TextShadow,
         };
         titleStack.Children.Add(_titleText);
         titleStack.Children.Add(_artistText);
@@ -215,11 +203,11 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
 
         // Progress Bar
         var prog = new Grid { Margin = new Thickness(0, 6, 0, 7) };
-        prog.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        prog.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 26 });
         prog.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        prog.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-        _posText = new TextBlock { FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(224, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center, Effect = TextShadow };
-        _remText = new TextBlock { FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(224, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Effect = TextShadow };
+        prog.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 32 });
+        _posText = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(224, 255, 255, 255), VerticalAlignment = VerticalAlignment.Center });
+        _remText = EnableTabularNums(new TextBlock { FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(224, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
         _barTrack = new Grid { Height = 5, Margin = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         _barTrack.Children.Add(new Border { CornerRadius = new CornerRadius(2.5), Background = SolidAlpha(76, 255, 255, 255) });
         _progressFill = new Border { CornerRadius = new CornerRadius(2.5), Background = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
@@ -242,7 +230,7 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
             hoverBg: SolidAlpha(42, 255, 255, 255), radius: new CornerRadius(15), width: 30, height: 30);
 
         _playPath = MakeVectorPath(PlaySvg, Brushes.White);
-        var playVb = new Viewbox { Width = 15, Height = 17, Stretch = Stretch.Uniform, Child = _playPath, IsHitTestVisible = false, Effect = TextShadow };
+        var playVb = new Viewbox { Width = 15, Height = 17, Stretch = Stretch.Uniform, Child = _playPath, IsHitTestVisible = false };
         var playBtn = CreatePlainButton(
             playVb,
             () => { if (!_isPreview) _ = _controller.MediaSession.TogglePlayPauseAsync(); },
@@ -285,7 +273,6 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
             Foreground = SolidAlpha(224, 255, 255, 255),
             Margin = new Thickness(0, 8, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Effect = TextShadow,
         };
         idleStack.Children.Add(_idleText);
         _idleOverlay = new Border { Child = idleStack };
@@ -315,7 +302,6 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
         Stretch = Stretch.Uniform,
         Child = MakeVectorPath(data, SolidAlpha(242, 255, 255, 255)),
         IsHitTestVisible = false,
-        Effect = TextShadow,
     };
 
     public override void OnMediaUpdated(MediaSessionDto media, byte[]? thumbBytes, byte[]? siteIconBytes)
@@ -345,8 +331,9 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
         _activePane.Visibility = Visibility.Visible;
 
         var (r, g, b) = ParseHexRgb(media.AccentHex);
-        // Full native resolution decoding (no downscaling blur!)
-        var thumbBmp = DecodeBytesToBitmap(thumbBytes) ?? DecodeDataUrlToBitmap(media.ThumbnailDataUrl);
+        // Right-sized supersampled decoding (max display 224 DIP = 280px at 125% DPI; blurred ambient at 96px)
+        var thumbBmp = DecodeBytesToBitmap(thumbBytes, 280) ?? DecodeDataUrlToBitmap(media.ThumbnailDataUrl, 280);
+        var ambientBmp = DecodeBytesToBitmap(thumbBytes, 96) ?? DecodeDataUrlToBitmap(media.ThumbnailDataUrl, 96) ?? thumbBmp;
         var siteBmp = DecodeBytesToBitmap(siteIconBytes, 48) ?? DecodeDataUrlToBitmap(media.SiteIconDataUrl, 48);
         _hasArtwork = thumbBmp != null;
 
@@ -392,7 +379,7 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
                     (1.0, Color.FromArgb(0, 0, 0, 0)));
             }
             _artLeftWrap.Visibility = Visibility.Visible;
-            _artAmbient.Source = thumbBmp;
+            _artAmbient.Source = ambientBmp;
             _artAmbientWrap.Visibility = Visibility.Visible;
             _siteIconWrap.Visibility = Visibility.Collapsed;
             _metaHeader.HorizontalAlignment = HorizontalAlignment.Left;
@@ -413,9 +400,9 @@ internal sealed class NowPlayingWidgetView : BaseWidgetView
                 (0.72, Color.FromArgb(87, r, g, b)),
                 (1.0, Color.FromArgb(41, 255, 255, 255)));
             _tintDepth.Background = MakeAngleGradientColors(180,
-                (0.0, Color.FromArgb(41, 255, 255, 255)),
-                (0.55, Color.FromArgb(56, 14, 16, 28)),
-                (1.0, Color.FromArgb(87, 10, 12, 22)));
+                (0.0, Color.FromArgb(26, 12, 14, 22)),
+                (0.52, Color.FromArgb(82, 10, 12, 20)),
+                (1.0, Color.FromArgb(122, 8, 10, 18)));
         }
         else
         {
@@ -493,6 +480,7 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
     private readonly Border _bottomGrad;
     private readonly StackPanel _dots;
     private readonly Grid _hoverBar;
+    private readonly StackPanel _navGroup;
     private readonly StackPanel _emptyState;
     private readonly TextBlock _emptyText;
     private readonly DispatcherTimer? _cycleTimer;
@@ -536,21 +524,21 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
             Margin = new Thickness(8, 0, 8, 8),
             Opacity = 0,
         };
+        _navGroup = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
         if (!_isPreview)
         {
-            var nav = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
-            nav.Children.Add(MakeRoundIcon("\uE76B", () => { if (_photos.Count > 1) { _index = (_index - 1 + _photos.Count) % _photos.Count; RenderPhoto(); } }));
-            var nx = MakeRoundIcon("\uE76C", () => { if (_photos.Count > 1) { _index = (_index + 1) % _photos.Count; RenderPhoto(); } });
+            _navGroup.Children.Add(MakeRoundIcon("\uE76B", () => { if (_photos.Count > 1) { _index = (_index - 1 + _photos.Count) % _photos.Count; RenderPhoto(); } }, Loc.T("widgets.photoPrev")));
+            var nx = MakeRoundIcon("\uE76C", () => { if (_photos.Count > 1) { _index = (_index + 1) % _photos.Count; RenderPhoto(); } }, Loc.T("widgets.photoNext"));
             nx.Margin = new Thickness(4, 0, 0, 0);
-            nav.Children.Add(nx);
-            _hoverBar.Children.Add(nav);
+            _navGroup.Children.Add(nx);
+            _hoverBar.Children.Add(_navGroup);
 
             var acts = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             acts.Children.Add(MakeRoundIcon("\uE91B", () => _controller.PickWidgetPhotos(), Loc.T("widgets.photoPickBtn")));
             var fBtn = MakeRoundIcon("\uE8B7", () => _controller.PickWidgetPhotoFolder(), Loc.T("widgets.photoFolderBtn"));
             fBtn.Margin = new Thickness(4, 0, 4, 0);
             acts.Children.Add(fBtn);
-            acts.Children.Add(MakeRoundIcon("\uE72C", () => _controller.ClearWidgetPhotos(), Loc.T("widgets.photoClearBtn"), SolidAlpha(220, 244, 63, 94)));
+            acts.Children.Add(MakeRoundIcon("\uE74D", () => _controller.ClearWidgetPhotos(), Loc.T("widgets.photoClearBtn"), SolidAlpha(220, 244, 63, 94)));
             _hoverBar.Children.Add(acts);
         }
         layer.Children.Add(_hoverBar);
@@ -590,13 +578,13 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
                 new TextBlock { Text = Loc.T("widgets.photoPickBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) },
                 () => _controller.PickWidgetPhotos(),
                 bg: Solid("#22252E"), hoverBg: Solid("#2D313D"), borderBrush: SolidAlpha(26, 255, 255, 255), borderThickness: 1,
-                radius: new CornerRadius(11), padding: new Thickness(9, 4, 9, 4)));
+                radius: new CornerRadius(11), padding: new Thickness(7.5, 4, 7.5, 4)));
             var fPill = CreatePlainButton(
                 new TextBlock { Text = Loc.T("widgets.photoFolderBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) },
                 () => _controller.PickWidgetPhotoFolder(),
                 bg: Solid("#22252E"), hoverBg: Solid("#2D313D"), borderBrush: SolidAlpha(26, 255, 255, 255), borderThickness: 1,
-                radius: new CornerRadius(11), padding: new Thickness(9, 4, 9, 4));
-            fPill.Margin = new Thickness(5, 0, 0, 0);
+                radius: new CornerRadius(11), padding: new Thickness(7.5, 4, 7.5, 4));
+            fPill.Margin = new Thickness(4, 0, 0, 0);
             btns.Children.Add(fPill);
             _emptyState.Children.Add(btns);
         }
@@ -646,6 +634,7 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
         _photoImg.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         _bottomGrad.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         _dots.Visibility = (_photos.Count > 1) ? Visibility.Visible : Visibility.Collapsed;
+        _navGroup.Visibility = (_photos.Count > 1) ? Visibility.Visible : Visibility.Collapsed;
         _emptyState.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
 
         if (!has)

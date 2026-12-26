@@ -49,7 +49,7 @@ internal sealed class LauncherEntry
 /// </summary>
 internal sealed class LauncherIndexService
 {
-    private const int MaxIconCacheEntries = 192;
+    private const int MaxIconCacheEntries = 64;
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(90);
 
     private readonly object _indexLock = new();
@@ -682,7 +682,7 @@ internal sealed class LauncherIndexService
                                     // Eagerly extract genuine icons for common Windows apps right on this STA thread!
                                     if (IsPriorityPrewarmApp(parsing, name) && item is Win32Native.IShellItemImageFactory factory)
                                     {
-                                        var bmp = ExtractFromImageFactory(factory, 64);
+                                        var bmp = ExtractFromImageFactory(factory, 48);
                                         if (bmp != null) StoreIcon(cacheKey, bmp);
                                     }
                                     else if (eagerIconItems.Count < 16)
@@ -802,15 +802,6 @@ internal sealed class LauncherIndexService
             if (UsesGlyphOnly(rec) || TryGetCachedIcon(rec) != null) continue;
             var bmp = ExtractEntryIconSta(rec);
             if (bmp != null) StoreIcon(GetIconKey(rec), bmp);
-        }
-
-        // Pre-warm common file-type icons (PDF, Office, TXT, archives, etc.) so search shows them instantly
-        foreach (string ext in new[] { ".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".zip", ".rar", ".mp3", ".mp4" })
-        {
-            string key = $"ext:{ext}";
-            if (_iconCache.ContainsKey(key)) continue;
-            var bmp = ExtractFileExtensionIcon(ext);
-            if (bmp != null) StoreIcon(key, bmp);
         }
 
         ShellLogger.Info($"LauncherIndexService indexed {apps.Count} apps (AppsFolder={appsFolderCount}), {files.Count} files.");
@@ -955,7 +946,7 @@ internal sealed class LauncherIndexService
                 {
                     try
                     {
-                        var bmp = ExtractFromImageFactory(factory, 64);
+                        var bmp = ExtractFromImageFactory(factory, 48);
                         if (bmp != null) return bmp;
                     }
                     finally

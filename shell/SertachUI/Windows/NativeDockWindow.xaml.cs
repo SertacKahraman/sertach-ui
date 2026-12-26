@@ -8,6 +8,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using SertachUI.Models;
 using SertachUI.Native;
 using SertachUI.Services;
@@ -34,9 +35,60 @@ namespace SertachUI.Windows;
 /// </summary>
 public partial class NativeDockWindow : Window
 {
-    private const double SlotStepDip = 49.0; // 40px icon + 9px gap
+    private readonly record struct DockSizeMetrics(
+        string Preset,
+        double WindowHeight,
+        double PillHeight,
+        double PillCornerRadius,
+        double PillMarginEdge,
+        double PillPadX,
+        double SlotSize,
+        double IconGap,
+        double OriginalIconSize,
+        double TileIconSize,
+        double TileCornerRadius,
+        double TilePadding,
+        double FallbackIconSize,
+        double FallbackFontSize,
+        double StartIconSize,
+        double SearchImgSize,
+        double SearchFallbackSize,
+        double SeparatorHeight,
+        double SeparatorMarginX,
+        double IndicatorOffset,
+        double HideSlideOffset)
+    {
+        public double SlotStep => SlotSize + IconGap;
+    }
+
+    private static DockSizeMetrics GetMetrics(string? size) => AppBarManager.NormalizeSizePreset(size) switch
+    {
+        "small" => new("small", 54, 44, 22, 5, 13, 34, 7, 30, 32, 8.5, 4, 30, 13, 24, 25, 20, 20, 10, 4.5, 60),
+        "large" => new("large", 76, 64, 32, 6, 18, 48, 10, 42, 45, 12.5, 6, 43, 17, 33, 35, 27, 28, 14, 6.5, 84),
+        _ => new("medium", 64, 54, 27, 5, 16, 40, 9, 35, 38, 10.5, 5, 36, 15, 28, 30, 23.5, 24, 12, 5.5, 70),
+    };
+
     private const double DragThresholdDip = 6.0;
-    private const int MaxIconCacheEntries = 96;
+    private const int MaxIconCacheEntries = 32;
+
+    private static readonly DropShadowEffect SearchIconShadowDark = CreateFrozenDockShadow(0.72, 5.5, 1.2, Colors.Black);
+    private static readonly DropShadowEffect SearchIconShadowLight = CreateFrozenDockShadow(0.85, 5.5, 0.0, Colors.White);
+    private static readonly DropShadowEffect SearchFallbackShadowDark = CreateFrozenDockShadow(0.35, 3.5, 1, Colors.Black);
+    private static readonly DropShadowEffect OriginalAppIconShadow = CreateFrozenDockShadow(0.45, 5, 1.5, Colors.Black);
+
+    private static DropShadowEffect CreateFrozenDockShadow(double opacity, double blurRadius, double shadowDepth, Color color)
+    {
+        var fx = new DropShadowEffect
+        {
+            Color = color,
+            Opacity = opacity,
+            BlurRadius = blurRadius,
+            ShadowDepth = shadowDepth,
+            Direction = 270,
+        };
+        fx.Freeze();
+        return fx;
+    }
 
     private static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
@@ -65,10 +117,13 @@ public partial class NativeDockWindow : Window
     private readonly List<DockSlot> _slots = new();
 
     private IntPtr _hwnd;
+    private uint _shellHookMsg;
+    private bool _shellHookRegistered;
     private bool _disposed;
     private bool _dockHidden;
     private int _hoveredVisualIndex = -1;
     private string _lastBuildSignature = string.Empty;
+    private DockSizeMetrics _metrics = GetMetrics("medium");
 
     // Native drag-to-reorder state
     private DockSlot? _dragCandidate;
@@ -83,6 +138,7 @@ public partial class NativeDockWindow : Window
     {
         InitializeComponent();
         _controller = controller;
+        _metrics = GetMetrics(controller.PinnedStore.Settings.DockSize);
 
         bool inverted = controller.PinnedStore.Settings.InvertedLayout;
         AppBarDockEdge initialEdge = inverted ? AppBarDockEdge.Top : AppBarDockEdge.Bottom;
@@ -122,6 +178,12 @@ public partial class NativeDockWindow : Window
         RefreshDock(force: true);
     }
 
+    public void ApplySizeHeight(double dipHeight)
+    {
+        _appBarManager.SetHeight(dipHeight);
+        RefreshDock(force: true);
+    }
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -140,6 +202,8 @@ public partial class NativeDockWindow : Window
 
         _controller.ApplySurfaceToWindow(_hwnd, AppBarDockEdge.Bottom);
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        _shellHookMsg = Win32Native.RegisterWindowMessage("SHELLHOOK");
+        _shellHookRegistered = Win32Native.RegisterShellHookWindow(_hwnd);
 
         bool reserve = string.Equals(_controller.PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
         _appBarManager.Register(this, reserveWorkArea: reserve);
@@ -160,7 +224,8 @@ public partial class NativeDockWindow : Window
             widthDip => _appBarManager.SetCustomWidth(widthDip),
             () => _appBarManager.CurrentPhysicalBounds,
             GetAnchorEdgeDip,
-            GetWindowLeftDip);
+            GetWindowLeftDip,
+            ApplySizeHeight);
     }
 
     private void OnControllerStateChanged()
@@ -174,6 +239,7 @@ public partial class NativeDockWindow : Window
         if (_disposed) return;
 
         var settings = _controller.PinnedStore.Settings;
+        _metrics = GetMetrics(settings.DockSize);
         bool inverted = settings.InvertedLayout;
         string theme = settings.Theme ?? "adaptive";
         string iconStyle = settings.IconStyle ?? "original";
@@ -181,13 +247,16 @@ public partial class NativeDockWindow : Window
         bool isDark = theme.Equals("adaptive", StringComparison.OrdinalIgnoreCase)
             ? !_controller.BottomLuminance.Current.CenterLightBackdrop
             : !theme.Equals("light", StringComparison.OrdinalIgnoreCase);
+        bool searchIsDarkBg = theme.Equals("adaptive", StringComparison.OrdinalIgnoreCase)
+            ? !_controller.BottomLuminance.Current.LeftLightBackdrop
+            : !theme.Equals("light", StringComparison.OrdinalIgnoreCase);
 
         // Animate IntelliHide state cleanly
         bool nextHidden = _controller.IsDockHidden;
         if (nextHidden != _dockHidden || force)
         {
             _dockHidden = nextHidden;
-            double targetY = nextHidden ? (inverted ? -70 : 70) : 0;
+            double targetY = nextHidden ? (inverted ? -_metrics.HideSlideOffset : _metrics.HideSlideOffset) : 0;
             double targetOpacity = nextHidden ? 0 : 1;
             var slide = new DoubleAnimation(targetY, TimeSpan.FromMilliseconds(180)) { EasingFunction = EaseOut };
             var fade = new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
@@ -195,56 +264,66 @@ public partial class NativeDockWindow : Window
             DockPill.BeginAnimation(OpacityProperty, fade);
         }
 
-        // Update pill edge alignment & surface style
+        // Update pill edge alignment, size & surface style
+        DockPill.Height = _metrics.PillHeight;
+        DockPill.CornerRadius = new CornerRadius(_metrics.PillCornerRadius);
+        DockPill.Padding = new Thickness(_metrics.PillPadX, 0, _metrics.PillPadX, 0);
         DockPill.VerticalAlignment = inverted ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-        DockPill.Margin = inverted ? new Thickness(0, 5, 0, 0) : new Thickness(0, 0, 0, 5);
+        DockPill.Margin = inverted ? new Thickness(0, _metrics.PillMarginEdge, 0, 0) : new Thickness(0, 0, 0, _metrics.PillMarginEdge);
         ApplyPillSurface(theme);
 
         // Do not tear down the visual tree mid-drag
         if (_dragActive) return;
 
         var apps = _controller.WindowTracker.CurrentApps;
-        string sig = BuildSignature(apps, theme, iconStyle, inverted, isDark, magnification);
+        string sig = BuildSignature(apps, theme, iconStyle, inverted, isDark, searchIsDarkBg, magnification, _metrics.Preset, _controller.GetActiveWallpaperPalette());
         if (!force && string.Equals(sig, _lastBuildSignature, StringComparison.Ordinal))
         {
             return;
         }
         _lastBuildSignature = sig;
 
-        RebuildSlots(apps, iconStyle, inverted, isDark, magnification);
+        RebuildSlots(apps, iconStyle, inverted, isDark, searchIsDarkBg, magnification);
     }
 
     private void ApplyPillSurface(string theme)
     {
+        var wp = _controller.GetActiveWallpaperPalette();
         switch (theme.ToLowerInvariant())
         {
             case "scrim":
                 DockPill.Background = new LinearGradientBrush(
-                    Color.FromArgb(118, 16, 20, 30),
-                    Color.FromArgb(164, 10, 13, 22),
+                    wp != null ? MixColors(Color.FromArgb(118, 16, 20, 30), wp.Dominant, 0.14) : Color.FromArgb(118, 16, 20, 30),
+                    wp != null ? MixColors(Color.FromArgb(164, 10, 13, 22), wp.Dominant, 0.14) : Color.FromArgb(164, 10, 13, 22),
                     new Point(0, 0),
                     new Point(0, 1));
-                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255));
+                DockPill.BorderBrush = new SolidColorBrush(wp != null
+                    ? Color.FromArgb(44, wp.AccentDark.R, wp.AccentDark.G, wp.AccentDark.B)
+                    : Color.FromArgb(34, 255, 255, 255));
                 DockPill.BorderThickness = new Thickness(1);
                 break;
 
             case "dark":
                 DockPill.Background = new LinearGradientBrush(
-                    Color.FromArgb(220, 36, 38, 46),
-                    Color.FromArgb(232, 20, 22, 28),
+                    wp != null ? MixColors(Color.FromArgb(220, 36, 38, 46), wp.Dominant, 0.14) : Color.FromArgb(220, 36, 38, 46),
+                    wp != null ? MixColors(Color.FromArgb(232, 20, 22, 28), wp.Dominant, 0.14) : Color.FromArgb(232, 20, 22, 28),
                     new Point(0, 0),
                     new Point(0, 1));
-                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255));
+                DockPill.BorderBrush = new SolidColorBrush(wp != null
+                    ? Color.FromArgb(46, wp.AccentDark.R, wp.AccentDark.G, wp.AccentDark.B)
+                    : Color.FromArgb(36, 255, 255, 255));
                 DockPill.BorderThickness = new Thickness(1);
                 break;
 
             case "light":
                 DockPill.Background = new LinearGradientBrush(
-                    Color.FromArgb(224, 252, 253, 255),
-                    Color.FromArgb(214, 235, 239, 248),
+                    wp != null ? MixColors(Color.FromArgb(224, 252, 253, 255), wp.Dominant, 0.08) : Color.FromArgb(224, 252, 253, 255),
+                    wp != null ? MixColors(Color.FromArgb(214, 235, 239, 248), wp.Dominant, 0.10) : Color.FromArgb(214, 235, 239, 248),
                     new Point(0, 0),
                     new Point(0, 1));
-                DockPill.BorderBrush = new SolidColorBrush(Color.FromArgb(28, 15, 23, 42));
+                DockPill.BorderBrush = new SolidColorBrush(wp != null
+                    ? Color.FromArgb(38, wp.AccentLight.R, wp.AccentLight.G, wp.AccentLight.B)
+                    : Color.FromArgb(28, 15, 23, 42));
                 DockPill.BorderThickness = new Thickness(1);
                 break;
 
@@ -262,12 +341,16 @@ public partial class NativeDockWindow : Window
         string iconStyle,
         bool inverted,
         bool isDark,
-        bool magnification)
+        bool searchIsDarkBg,
+        bool magnification,
+        string sizePreset,
+        WallpaperPalette? wp)
     {
         var sb = new System.Text.StringBuilder(256);
         sb.Append(theme).Append('|').Append(iconStyle).Append('|')
-          .Append(inverted).Append('|').Append(isDark).Append('|')
-          .Append(magnification).Append('|').Append(Loc.CurrentCode).Append('|');
+          .Append(inverted).Append('|').Append(isDark).Append('|').Append(searchIsDarkBg).Append('|')
+          .Append(magnification).Append('|').Append(sizePreset).Append('|').Append(Loc.CurrentCode).Append('|')
+          .Append(wp?.AccentDark.ToString() ?? "-").Append('|');
         foreach (var a in apps)
         {
             sb.Append(a.Id).Append(':')
@@ -275,6 +358,7 @@ public partial class NativeDockWindow : Window
               .Append(a.Running ? 'R' : 'S')
               .Append(a.Focused ? 'F' : '-')
               .Append(a.Minimized ? 'M' : '-')
+              .Append(a.Flashing ? 'L' : '-')
               .Append(a.WindowCount).Append(':')
               .Append(a.BadgeCount ?? 0).Append(':')
               .Append(a.IconDataUrl?.Length ?? 0).Append(':')
@@ -288,8 +372,10 @@ public partial class NativeDockWindow : Window
         string iconStyle,
         bool inverted,
         bool isDark,
+        bool searchIsDarkBg,
         bool magnification)
     {
+        int prevHovered = IsMouseOver ? _hoveredVisualIndex : -1;
         DockItemsPanel.Children.Clear();
         _slots.Clear();
         _insertAfterIndicator = null;
@@ -306,14 +392,14 @@ public partial class NativeDockWindow : Window
             visualIndex: vIdx++,
             app: null,
             label: Loc.T("dock.start"),
-            iconVisual: BuildWindowsStartIcon(),
+            iconVisual: BuildWindowsStartIcon(_metrics.StartIconSize),
             iconStyle: iconStyle,
             isPinned: false,
             pinnedIndex: -1,
             inverted: inverted,
             isDark: isDark,
             magnification: magnification,
-            marginRight: 9,
+            marginRight: _metrics.IconGap,
             onClick: () => _controller.TriggerStartMenuFromBar());
 
         // 2. Windows Search button
@@ -321,14 +407,14 @@ public partial class NativeDockWindow : Window
             visualIndex: vIdx++,
             app: null,
             label: Loc.T("dock.windowsSearch"),
-            iconVisual: BuildWindowsSearchIcon(isDark),
+            iconVisual: BuildWindowsSearchIcon(searchIsDarkBg, _metrics.SearchImgSize, _metrics.SearchFallbackSize),
             iconStyle: iconStyle,
             isPinned: false,
             pinnedIndex: -1,
             inverted: inverted,
             isDark: isDark,
             magnification: magnification,
-            marginRight: pinnedApps.Count > 0 || runningOnlyApps.Count > 0 ? 9 : 0,
+            marginRight: pinnedApps.Count > 0 || runningOnlyApps.Count > 0 ? _metrics.IconGap : 0,
             onClick: () => _controller.TriggerWindowsSearchFromBar());
 
         // 3. Pinned apps (reorderable via native drag)
@@ -336,7 +422,7 @@ public partial class NativeDockWindow : Window
         {
             var app = pinnedApps[i];
             bool isLastPinned = i == pinnedApps.Count - 1;
-            double gapRight = !isLastPinned ? 9 : (runningOnlyApps.Count > 0 ? 0 : 0);
+            double gapRight = !isLastPinned ? _metrics.IconGap : 0;
             string appId = app.Id;
             AddDockSlot(
                 visualIndex: vIdx++,
@@ -359,9 +445,9 @@ public partial class NativeDockWindow : Window
             DockItemsPanel.Children.Add(new Border
             {
                 Width = 1,
-                Height = 24,
+                Height = _metrics.SeparatorHeight,
                 CornerRadius = new CornerRadius(0.5),
-                Margin = new Thickness(12, 0, 12, 0),
+                Margin = new Thickness(_metrics.SeparatorMarginX, 0, _metrics.SeparatorMarginX, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Background = new SolidColorBrush(isDark ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(46, 15, 23, 42)),
             });
@@ -383,8 +469,33 @@ public partial class NativeDockWindow : Window
                 inverted: inverted,
                 isDark: isDark,
                 magnification: magnification,
-                marginRight: i < runningOnlyApps.Count - 1 ? 9 : 0,
+                marginRight: i < runningOnlyApps.Count - 1 ? _metrics.IconGap : 0,
                 onClick: () => _controller.WindowTracker.ActivateApp(appId));
+        }
+
+        if (prevHovered >= 0 && prevHovered < _slots.Count && IsMouseOver)
+        {
+            _hoveredVisualIndex = prevHovered;
+            double liftDir = inverted ? 1 : -1;
+            if (magnification)
+            {
+                foreach (var s in _slots)
+                {
+                    int dist = Math.Abs(s.VisualIndex - prevHovered);
+                    if (dist == 0)
+                    {
+                        s.IconScaleTransform.ScaleX = 1.09;
+                        s.IconScaleTransform.ScaleY = 1.09;
+                        s.IconLiftTransform.Y = 1.2 * liftDir;
+                    }
+                    else if (dist == 1)
+                    {
+                        s.IconScaleTransform.ScaleX = 1.03;
+                        s.IconScaleTransform.ScaleY = 1.03;
+                        s.IconLiftTransform.Y = 0.5 * liftDir;
+                    }
+                }
+            }
         }
     }
 
@@ -411,8 +522,8 @@ public partial class NativeDockWindow : Window
 
         var iconContainer = new Grid
         {
-            Width = 40,
-            Height = 40,
+            Width = _metrics.SlotSize,
+            Height = _metrics.SlotSize,
             Cursor = Cursors.Hand,
             Background = Brushes.Transparent,
             RenderTransformOrigin = new Point(0.5, 0.5),
@@ -449,11 +560,11 @@ public partial class NativeDockWindow : Window
             });
         }
 
-        // Wrapper holds dead-centered 40x40 icon + absolute running-window indicator dots in the 7px pill margin
+        // Wrapper holds dead-centered icon + absolute running-window indicator dots in the pill margin
         var wrapper = new Grid
         {
-            Width = 40,
-            Height = 40,
+            Width = _metrics.SlotSize,
+            Height = _metrics.SlotSize,
             Margin = new Thickness(0, 0, marginRight, 0),
             VerticalAlignment = VerticalAlignment.Center,
             RenderTransform = slotShift,
@@ -462,7 +573,7 @@ public partial class NativeDockWindow : Window
 
         if (app is { Running: true })
         {
-            wrapper.Children.Add(BuildRunningIndicators(app, inverted, isDark));
+            wrapper.Children.Add(BuildRunningIndicators(app, inverted, isDark, _metrics.IndicatorOffset));
         }
 
         var slot = new DockSlot
@@ -494,11 +605,18 @@ public partial class NativeDockWindow : Window
                 _hoveredVisualIndex = -1;
                 UpdateMagnification(magnification, inverted);
             }
+            else
+            {
+                AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleXProperty, 1.0, 120);
+                AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleYProperty, 1.0, 120);
+            }
             _controller.HideBarTooltip();
         };
 
         iconContainer.MouseLeftButtonDown += (_, e) =>
         {
+            AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleXProperty, 0.95, 60);
+            AnimateTransform(slot.IconScaleTransform, ScaleTransform.ScaleYProperty, 0.95, 60);
             if (isPinned && app != null)
             {
                 _dragCandidate = slot;
@@ -534,19 +652,25 @@ public partial class NativeDockWindow : Window
         iconContainer.MouseLeftButtonUp += (_, _) =>
         {
             bool wasDragging = _dragActive;
-            if (iconContainer.IsMouseCaptured) iconContainer.ReleaseMouseCapture();
-
             if (wasDragging && _dragCandidate == slot)
             {
+                if (iconContainer.IsMouseCaptured) iconContainer.ReleaseMouseCapture();
                 FinishDragCommit();
                 return;
             }
 
             _dragCandidate = null;
+            if (iconContainer.IsMouseCaptured) iconContainer.ReleaseMouseCapture();
             if (_suppressNextClick)
             {
                 _suppressNextClick = false;
+                UpdateMagnification(magnification, inverted);
                 return;
+            }
+            UpdateMagnification(magnification, inverted);
+            if (app is { Running: false })
+            {
+                PlayLaunchHop(slot, inverted, magnification);
             }
             onClick();
         };
@@ -560,6 +684,7 @@ public partial class NativeDockWindow : Window
             else if (_dragCandidate == slot)
             {
                 _dragCandidate = null;
+                UpdateMagnification(magnification, inverted);
             }
         };
 
@@ -605,20 +730,45 @@ public partial class NativeDockWindow : Window
         }
     }
 
+    private void PlayLaunchHop(DockSlot slot, bool inverted, bool magnification)
+    {
+        double restLift = 0.0;
+        if (magnification && _hoveredVisualIndex >= 0)
+        {
+            double liftDir = inverted ? 1 : -1;
+            int dist = Math.Abs(slot.VisualIndex - _hoveredVisualIndex);
+            if (dist == 0) restLift = 1.2 * liftDir;
+            else if (dist == 1) restLift = 0.5 * liftDir;
+        }
+
+        double peakY = inverted ? 7.5 : -7.5;
+        var anim = new DoubleAnimationUsingKeyFrames();
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(peakY, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140)))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        });
+        anim.KeyFrames.Add(new EasingDoubleKeyFrame(restLift, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(360)))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+        });
+        slot.IconLiftTransform.BeginAnimation(TranslateTransform.YProperty, anim);
+    }
+
     private void UpdateActiveDrag(DockSlot dragged, double rawDeltaX)
     {
         int count = _pinnedIdsSnapshot.Count;
         if (count <= 1) return;
 
-        double minDx = -dragged.PinnedIndex * SlotStepDip - 8;
-        double maxDx = (count - 1 - dragged.PinnedIndex) * SlotStepDip + 8;
+        double step = _metrics.SlotStep;
+        double minDx = -dragged.PinnedIndex * step - 8;
+        double maxDx = (count - 1 - dragged.PinnedIndex) * step + 8;
         double clampedDx = Math.Clamp(rawDeltaX, minDx, maxDx);
 
         dragged.SlotShiftTransform.BeginAnimation(TranslateTransform.XProperty, null);
         dragged.SlotShiftTransform.X = clampedDx;
 
         int nextTarget = Math.Clamp(
-            dragged.PinnedIndex + (int)Math.Round(clampedDx / SlotStepDip),
+            dragged.PinnedIndex + (int)Math.Round(clampedDx / step),
             0,
             count - 1);
         _dragTargetPinnedIndex = nextTarget;
@@ -629,11 +779,11 @@ public partial class NativeDockWindow : Window
             double shift = 0;
             if (dragged.PinnedIndex < nextTarget && s.PinnedIndex > dragged.PinnedIndex && s.PinnedIndex <= nextTarget)
             {
-                shift = -SlotStepDip;
+                shift = -step;
             }
             else if (dragged.PinnedIndex > nextTarget && s.PinnedIndex >= nextTarget && s.PinnedIndex < dragged.PinnedIndex)
             {
-                shift = SlotStepDip;
+                shift = step;
             }
             AnimateTransform(s.SlotShiftTransform, TranslateTransform.XProperty, shift, 120);
         }
@@ -691,7 +841,7 @@ public partial class NativeDockWindow : Window
         target.BeginAnimation(prop, anim);
     }
 
-    private static UIElement BuildRunningIndicators(DockAppDto app, bool inverted, bool isDark)
+    private static UIElement BuildRunningIndicators(DockAppDto app, bool inverted, bool isDark, double indicatorOffset)
     {
         int count = Math.Clamp(app.WindowCount > 0 ? app.WindowCount : 1, 1, 4);
         bool singleFocused = app.Focused && count == 1;
@@ -701,20 +851,23 @@ public partial class NativeDockWindow : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = inverted ? VerticalAlignment.Top : VerticalAlignment.Bottom,
-            Margin = inverted ? new Thickness(0, -5.5, 0, 0) : new Thickness(0, 0, 0, -5.5),
+            Margin = inverted ? new Thickness(0, -indicatorOffset, 0, 0) : new Thickness(0, 0, 0, -indicatorOffset),
             IsHitTestVisible = false,
         };
 
-        Color dotColor = isDark
-            ? Colors.White
-            : (app.Focused ? Color.FromRgb(0, 103, 192) : Color.FromArgb(204, 51, 65, 85));
+        bool isFlashing = app.Flashing && !app.Focused;
+        Color dotColor = isFlashing
+            ? Color.FromRgb(245, 158, 11)
+            : (isDark
+                ? Colors.White
+                : (app.Focused ? Color.FromRgb(0, 103, 192) : Color.FromArgb(204, 51, 65, 85)));
 
-        double opacity = app.Focused ? 1.0 : app.Minimized ? 0.45 : 0.80;
+        double opacity = isFlashing ? 1.0 : (app.Focused ? 1.0 : app.Minimized ? 0.45 : 0.80);
 
         for (int i = 0; i < count; i++)
         {
-            double w = singleFocused ? 14 : (app.Focused ? 4.5 : 4);
-            double h = singleFocused ? 4 : (app.Focused ? 4.5 : 4);
+            double w = isFlashing ? (count == 1 ? 6.0 : 4.5) : (singleFocused ? 14 : (app.Focused ? 4.5 : 4));
+            double h = isFlashing ? 4.5 : (singleFocused ? 4 : (app.Focused ? 4.5 : 4));
             var dot = new Border
             {
                 Width = w,
@@ -724,14 +877,25 @@ public partial class NativeDockWindow : Window
                 Opacity = opacity,
                 Margin = new Thickness(i == 0 ? 0 : 3.5, 0, 0, 0),
             };
+            if (isFlashing)
+            {
+                var pulse = new DoubleAnimation(0.50, 1.0, TimeSpan.FromMilliseconds(650))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                };
+                Timeline.SetDesiredFrameRate(pulse, 30);
+                dot.BeginAnimation(OpacityProperty, pulse);
+            }
             row.Children.Add(dot);
         }
         return row;
     }
 
-    private static UIElement BuildWindowsStartIcon()
+    private static UIElement BuildWindowsStartIcon(double size)
     {
-        var grid = new Grid { Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var grid = new Grid { Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -843,7 +1007,7 @@ public partial class NativeDockWindow : Window
         return null;
     }
 
-    private static UIElement BuildWindowsSearchIcon(bool isDark)
+    private static UIElement BuildWindowsSearchIcon(bool isDark, double imgSize, double fallbackSize)
     {
         BitmapImage? nativeBmp = LoadNativeWindowsSearchIcon(isDark);
         if (nativeBmp != null)
@@ -851,20 +1015,14 @@ public partial class NativeDockWindow : Window
             var img = new Image
             {
                 Source = nativeBmp,
-                Width = 30,
-                Height = 30,
+                Width = imgSize,
+                Height = imgSize,
                 Margin = new Thickness(1, 0, 0, 1),
                 Stretch = Stretch.Uniform,
+                Opacity = isDark ? 0.96 : 0.78,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Effect = new DropShadowEffect
-                {
-                    Color = Colors.Black,
-                    Opacity = isDark ? 0.35 : 0.18,
-                    BlurRadius = 4,
-                    ShadowDepth = 1.2,
-                    Direction = 270,
-                },
+                Effect = isDark ? SearchIconShadowDark : SearchIconShadowLight,
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             return img;
@@ -917,8 +1075,8 @@ public partial class NativeDockWindow : Window
 
         var viewbox = new Viewbox
         {
-            Width = 23.5,
-            Height = 23.5,
+            Width = fallbackSize,
+            Height = fallbackSize,
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -928,14 +1086,7 @@ public partial class NativeDockWindow : Window
 
         if (isDark)
         {
-            viewbox.Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                Opacity = 0.25,
-                BlurRadius = 3,
-                ShadowDepth = 1,
-                Direction = 270,
-            };
+            viewbox.Effect = SearchFallbackShadowDark;
         }
 
         return viewbox;
@@ -948,9 +1099,9 @@ public partial class NativeDockWindow : Window
         {
             return new Border
             {
-                Width = 36,
-                Height = 36,
-                CornerRadius = new CornerRadius(10),
+                Width = _metrics.FallbackIconSize,
+                Height = _metrics.FallbackIconSize,
+                CornerRadius = new CornerRadius(_metrics.TileCornerRadius),
                 Background = new SolidColorBrush(ParseAccentColor(app.IconAccentHex)),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -958,7 +1109,7 @@ public partial class NativeDockWindow : Window
                 {
                     Text = app.Name.Length > 0 ? app.Name.Substring(0, 1).ToUpperInvariant() : "?",
                     FontFamily = UiFont,
-                    FontSize = 15,
+                    FontSize = _metrics.FallbackFontSize,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Brushes.White,
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -972,19 +1123,12 @@ public partial class NativeDockWindow : Window
             var img = new Image
             {
                 Source = bmp,
-                Width = 35,
-                Height = 35,
+                Width = _metrics.OriginalIconSize,
+                Height = _metrics.OriginalIconSize,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Effect = new DropShadowEffect
-                {
-                    Color = Colors.Black,
-                    Opacity = 0.45,
-                    BlurRadius = 5,
-                    ShadowDepth = 1.5,
-                    Direction = 270,
-                },
+                Effect = OriginalAppIconShadow,
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             return img;
@@ -995,9 +1139,9 @@ public partial class NativeDockWindow : Window
         {
             var tile = new Border
             {
-                Width = 38,
-                Height = 38,
-                CornerRadius = new CornerRadius(10.5),
+                Width = _metrics.TileIconSize,
+                Height = _metrics.TileIconSize,
+                CornerRadius = new CornerRadius(_metrics.TileCornerRadius),
                 ClipToBounds = true,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1028,10 +1172,10 @@ public partial class NativeDockWindow : Window
 
         return new Border
         {
-            Width = 38,
-            Height = 38,
-            CornerRadius = new CornerRadius(10.5),
-            Padding = new Thickness(5),
+            Width = _metrics.TileIconSize,
+            Height = _metrics.TileIconSize,
+            CornerRadius = new CornerRadius(_metrics.TileCornerRadius),
+            Padding = new Thickness(_metrics.TilePadding),
             Background = tileBg,
             BorderThickness = new Thickness(0.5),
             BorderBrush = new SolidColorBrush(useDarkTile ? Color.FromArgb(65, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42)),
@@ -1056,6 +1200,7 @@ public partial class NativeDockWindow : Window
             bmp.BeginInit();
             bmp.StreamSource = ms;
             bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.DecodePixelWidth = 96;
             bmp.EndInit();
             bmp.Freeze();
 
@@ -1089,7 +1234,8 @@ public partial class NativeDockWindow : Window
     private static Color MixColors(Color a, Color b, double ratioB)
     {
         double ratioA = 1.0 - ratioB;
-        return Color.FromRgb(
+        return Color.FromArgb(
+            a.A,
             (byte)Math.Clamp(Math.Round(a.R * ratioA + b.R * ratioB), 0, 255),
             (byte)Math.Clamp(Math.Round(a.G * ratioA + b.G * ratioB), 0, 255),
             (byte)Math.Clamp(Math.Round(a.B * ratioA + b.B * ratioB), 0, 255));
@@ -1143,6 +1289,11 @@ public partial class NativeDockWindow : Window
             MonitorService.Current?.NotifyDpiChanged();
         }
 
+        if (_shellHookMsg != 0 && msg == (int)_shellHookMsg && wParam.ToInt32() == Win32Native.HSHELL_FLASH && lParam != IntPtr.Zero)
+        {
+            _controller.WindowTracker.NotifyWindowFlashing(lParam);
+        }
+
         if (msg == (int)_appBarManager.CallbackMessage)
         {
             int abn = wParam.ToInt32();
@@ -1158,6 +1309,11 @@ public partial class NativeDockWindow : Window
     {
         if (_disposed) return;
         _disposed = true;
+        if (_shellHookRegistered && _hwnd != IntPtr.Zero)
+        {
+            Win32Native.DeregisterShellHookWindow(_hwnd);
+            _shellHookRegistered = false;
+        }
         _controller.NativeDockStateChanged -= OnControllerStateChanged;
         _iconCache.Clear();
         _iconCacheOrder.Clear();

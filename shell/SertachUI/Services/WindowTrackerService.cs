@@ -45,6 +45,7 @@ internal sealed class WindowTrackerService : IDisposable
         public string? WindowTitle { get; set; }
         public bool Focused { get; set; }
         public bool Minimized { get; set; }
+        public bool Flashing { get; set; }
         public PinnedAppRecord? PinnedRecord { get; set; }
     }
 
@@ -62,6 +63,7 @@ internal sealed class WindowTrackerService : IDisposable
 
     private Dictionary<string, TrackedAppEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<IntPtr> _trackedHwnds = new();
+    private readonly HashSet<IntPtr> _flashingHwnds = new();
     private List<DockAppDto> _latestApps = new();
     private string _lastAppsFingerprint = string.Empty;
     private ActiveAppDto _activeApp = new();
@@ -76,6 +78,9 @@ internal sealed class WindowTrackerService : IDisposable
     public event Action? AppsChanged;
     public event Action<IntPtr>? StartMenuOpened;
     public event Action? StartMenuClosed;
+    public event Action<IntPtr>? ExternalForegroundChanged;
+    public event Action<IntPtr>? ExternalWindowCandidate;
+    public event Action<string?, string?>? AppLaunching;
 
     public IntPtr LastExternalForegroundWindow => _lastExternalForeground;
     public IReadOnlyList<DockAppDto> CurrentApps => _latestApps;
@@ -114,7 +119,7 @@ internal sealed class WindowTrackerService : IDisposable
     public void Start()
     {
         uint flags = Win32Native.WINEVENT_OUTOFCONTEXT | Win32Native.WINEVENT_SKIPOWNPROCESS;
-        RegisterHook(Win32Native.EVENT_SYSTEM_FOREGROUND, Win32Native.EVENT_SYSTEM_FOREGROUND, flags);
+        RegisterHook(Win32Native.EVENT_SYSTEM_ALERT, Win32Native.EVENT_SYSTEM_FOREGROUND, flags);
         RegisterHook(Win32Native.EVENT_SYSTEM_MINIMIZESTART, Win32Native.EVENT_SYSTEM_MINIMIZEEND, flags);
         RegisterHook(Win32Native.EVENT_OBJECT_CREATE, Win32Native.EVENT_OBJECT_HIDE, flags);
         RegisterHook(Win32Native.EVENT_OBJECT_NAMECHANGE, Win32Native.EVENT_OBJECT_NAMECHANGE, flags);
@@ -149,7 +154,9 @@ internal sealed class WindowTrackerService : IDisposable
             Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid != _ownPid)
             {
+                _flashingHwnds.Remove(hwnd);
                 _lastExternalForeground = hwnd;
+                ExternalForegroundChanged?.Invoke(hwnd);
                 if (IsStartMenuWindow(hwnd, pid))
                 {
                     _knownStartMenuHwnd = hwnd;
@@ -166,6 +173,17 @@ internal sealed class WindowTrackerService : IDisposable
                     }
                 }
             }
+        }
+        else if (eventType is Win32Native.EVENT_OBJECT_SHOW or Win32Native.EVENT_OBJECT_UNCLOAKED or Win32Native.EVENT_SYSTEM_ALERT)
+        {
+            long style = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_STYLE).ToInt64();
+            if ((style & Win32Native.WS_CHILD) != 0) return;
+            Win32Native.GetWindowThreadProcessId(hwnd, out uint candPid);
+            if (candPid != 0 && candPid != _ownPid && Win32Native.IsWindowVisible(hwnd))
+            {
+                ExternalWindowCandidate?.Invoke(hwnd);
+            }
+            if (eventType == Win32Native.EVENT_SYSTEM_ALERT) return;
         }
         else if (eventType is Win32Native.EVENT_OBJECT_CLOAKED or Win32Native.EVENT_OBJECT_HIDE or Win32Native.EVENT_OBJECT_DESTROY)
         {
@@ -319,7 +337,12 @@ internal sealed class WindowTrackerService : IDisposable
             }
             if (isFocused)
             {
+                _flashingHwnds.Remove(hwnd);
                 entry.Focused = true;
+            }
+            else if (_flashingHwnds.Contains(hwnd))
+            {
+                entry.Flashing = true;
             }
             if (!isMinimized)
             {
@@ -357,6 +380,11 @@ internal sealed class WindowTrackerService : IDisposable
         {
             var entry = nextEntries[id];
             foreach (IntPtr h in entry.Windows) nextTracked.Add(h);
+        }
+        _flashingHwnds.RemoveWhere(h => !nextTracked.Contains(h));
+        foreach (string id in orderedIds)
+        {
+            var entry = nextEntries[id];
             bool running = entry.Windows.Count > 0;
             string? iconPath = entry.PinnedRecord?.IconPath ?? entry.ExecutablePath;
             var iconInfo = running
@@ -377,6 +405,7 @@ internal sealed class WindowTrackerService : IDisposable
                 Running = running,
                 Focused = running && entry.Focused,
                 Minimized = running && entry.Minimized,
+                Flashing = running && entry.Flashing && !entry.Focused,
                 WindowCount = entry.Windows.Count,
             };
             dtos.Add(dto);
@@ -386,6 +415,7 @@ internal sealed class WindowTrackerService : IDisposable
               .Append(dto.Running ? '1' : '0')
               .Append(dto.Focused ? '1' : '0')
               .Append(dto.Minimized ? '1' : '0')
+              .Append(dto.Flashing ? 'L' : '-')
               .Append(dto.WindowCount).Append('|')
               .Append(dto.WindowTitle).Append(';');
         }
@@ -575,6 +605,77 @@ internal sealed class WindowTrackerService : IDisposable
         _lastExternalForeground = hwnd;
         RecordMruForeground(hwnd);
         ScheduleRefresh();
+    }
+
+    public void ForceFocusWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !Win32Native.IsWindow(hwnd)) return;
+        RestoreAndFocusWindow(hwnd);
+        _lastExternalForeground = hwnd;
+        RecordMruForeground(hwnd);
+        ScheduleRefresh();
+    }
+
+    public void NotifyWindowFlashing(IntPtr hwnd)
+    {
+        if (_disposed || hwnd == IntPtr.Zero || !Win32Native.IsWindow(hwnd)) return;
+        if (hwnd == Win32Native.GetForegroundWindow()) return;
+        Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0 || pid == _ownPid) return;
+        if (_flashingHwnds.Add(hwnd))
+        {
+            ScheduleRefresh();
+        }
+    }
+
+    public HashSet<IntPtr> GetTrackedWindowHandlesSnapshot() => new(_trackedHwnds);
+
+    public IntPtr FindMatchingRunningWindow(string? targetPath, string? appName, string? appsFolderId)
+    {
+        string targetStem = FocusHandoffService.ResolveTargetStem(targetPath, out string resolvedFull);
+        string aumidStem = !string.IsNullOrWhiteSpace(appsFolderId)
+            ? FocusHandoffService.ExtractAumidStem(appsFolderId)
+            : string.Empty;
+        string nameHint = (appName ?? string.Empty).Trim();
+
+        foreach (var entry in _entries.Values)
+        {
+            if (entry.Windows.Count == 0) continue;
+
+            if (!string.IsNullOrWhiteSpace(resolvedFull)
+                && !string.IsNullOrWhiteSpace(entry.ExecutablePath)
+                && entry.ExecutablePath.Equals(resolvedFull, StringComparison.OrdinalIgnoreCase))
+            {
+                return entry.PrimaryHwnd;
+            }
+
+            string exeStem = string.IsNullOrWhiteSpace(entry.ExecutablePath)
+                ? string.Empty
+                : Path.GetFileNameWithoutExtension(entry.ExecutablePath);
+
+            if (!string.IsNullOrWhiteSpace(targetStem)
+                && !string.IsNullOrWhiteSpace(exeStem)
+                && exeStem.Equals(targetStem, StringComparison.OrdinalIgnoreCase))
+            {
+                return entry.PrimaryHwnd;
+            }
+
+            if (!string.IsNullOrWhiteSpace(aumidStem)
+                && !string.IsNullOrWhiteSpace(exeStem)
+                && exeStem.Contains(aumidStem, StringComparison.OrdinalIgnoreCase))
+            {
+                return entry.PrimaryHwnd;
+            }
+
+            if (nameHint.Length >= 2
+                && (entry.Name.Equals(nameHint, StringComparison.OrdinalIgnoreCase)
+                    || entry.Name.Contains(nameHint, StringComparison.OrdinalIgnoreCase)))
+            {
+                return entry.PrimaryHwnd;
+            }
+        }
+
+        return IntPtr.Zero;
     }
 
     public IReadOnlyList<AltTabWindowItem> GetAltTabWindows()
@@ -941,6 +1042,7 @@ internal sealed class WindowTrackerService : IDisposable
         if (string.IsNullOrWhiteSpace(entry.ExecutablePath)) return;
         try
         {
+            AppLaunching?.Invoke(entry.ExecutablePath, entry.Name);
             var psi = new ProcessStartInfo
             {
                 FileName = entry.ExecutablePath,

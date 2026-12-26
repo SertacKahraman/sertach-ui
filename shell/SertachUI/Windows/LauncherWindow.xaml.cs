@@ -47,9 +47,9 @@ public partial class LauncherWindow : Window
     private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
     private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
-    private static readonly SpringPreset FluidEnter = new(275, 32.0, 0.08);
-    private static readonly SpringPreset FluidOpacity = new(420, 41.0, 0.008);
-    private static readonly SpringPreset FluidDismiss = new(460, 43.0, 0.08);
+    private static readonly SpringPreset FluidEnter = SpringPreset.SmoothPanelOpen;
+    private static readonly SpringPreset FluidOpacity = SpringPreset.SmoothFadeIn;
+    private static readonly SpringPreset FluidDismiss = SpringPreset.SmoothPanelRetreat;
 
     private sealed class ThemePalette
     {
@@ -171,11 +171,14 @@ public partial class LauncherWindow : Window
     private readonly List<ResultRowVisual> _resultVisuals = new();
 
     private IntPtr _hwnd;
+    private MonitorInfo? _activeMonitor;
     private LauncherMode _mode = LauncherMode.Home;
     private bool _isOpen;
     private bool _isClosing;
     private bool _openingGuard;
     private bool _openedFromStartMenu;
+    private bool _hasRenderedOnce;
+    private int _openSeq;
     private readonly DispatcherTimer _deferredDeactivateTimer;
     private DateTime _openedUtc = DateTime.MinValue;
     private DateTime _closedByDeactivateUtc = DateTime.MinValue;
@@ -281,6 +284,7 @@ public partial class LauncherWindow : Window
     public void ForceHideImmediate()
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
         _isOpen = false;
         _isClosing = false;
         _openingGuard = false;
@@ -301,6 +305,7 @@ public partial class LauncherWindow : Window
         _isClosing = false;
         _openingGuard = true;
         _openedFromStartMenu = true;
+        int openSeq = ++_openSeq;
         _openedUtc = DateTime.UtcNow;
         _closedByDeactivateUtc = DateTime.MinValue;
         _mode = LauncherMode.Search;
@@ -334,19 +339,22 @@ public partial class LauncherWindow : Window
 
             RebuildSearchResults(initialQuery);
 
-            var mon = _controller.Monitors.ResolveTargetMonitor();
+            var mon = _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
+            _activeMonitor = mon;
             sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
             sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
             Left = Math.Round((mon.DipLeft + (mon.DipWidth - Width) / 2.0) * sx) / sx;
             Top = Math.Round((mon.DipTop + Math.Max(28, (mon.DipHeight - Height) / 2.0 - 18)) * sy) / sy;
 
+            LauncherFrame.RenderTransformOrigin = new Point(0.5, 0.14);
             LauncherFrame.Width = SearchWidth;
             LauncherFrame.Height = SearchHeight;
             LauncherFrame.Opacity = 0;
-            double startY = _controller.PinnedStore.Settings.InvertedLayout ? -22.0 : 22.0;
+            double startY = _controller.PinnedStore.Settings.InvertedLayout ? -16.0 : 16.0;
             FrameTranslate.Y = startY;
-            FrameScale.ScaleX = 0.965;
-            FrameScale.ScaleY = 0.965;
+            FrameScale.ScaleX = 0.96;
+            FrameScale.ScaleY = 0.96;
+            SearchLayer.Opacity = 0.0;
 
             if (!IsVisible) Show();
             EnsureForeground();
@@ -365,18 +373,40 @@ public partial class LauncherWindow : Window
             _openingGuard = false;
         }
 
-        double enterY = _controller.PinnedStore.Settings.InvertedLayout ? -22.0 : 22.0;
+        double enterY = _controller.PinnedStore.Settings.InvertedLayout ? -16.0 : 16.0;
 
-        SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+        void StartEntranceSprings()
         {
-            LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
-        });
-        SpringMotion.AnimateFrom(this, "open-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "open-sc", 0.965, 1.0, FluidEnter with { Precision = 0.002 }, v =>
+            SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
+            });
+            SpringMotion.AnimateFrom(this, "open-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
+            SpringMotion.AnimateFrom(this, "open-sc", 0.96, 1.0, FluidEnter with { Precision = 0.0015 }, v =>
+            {
+                FrameScale.ScaleX = v;
+                FrameScale.ScaleY = v;
+            });
+            SpringMotion.AnimateFrom(this, "layer-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                SearchLayer.Opacity = Math.Clamp(v, 0.0, 1.0);
+            }, delaySeconds: 0.03);
+        }
+
+        if (!_hasRenderedOnce)
         {
-            FrameScale.ScaleX = v;
-            FrameScale.ScaleY = v;
-        });
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!_isOpen || _isClosing || _openSeq != openSeq) return;
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }));
+        }
+        else
+        {
+            StartEntranceSprings();
+        }
     }
 
     internal void OpenFromStartMenuSwitch()
@@ -389,6 +419,7 @@ public partial class LauncherWindow : Window
         _isClosing = false;
         _openingGuard = true;
         _openedFromStartMenu = false;
+        int openSeq = ++_openSeq;
         _openedUtc = DateTime.UtcNow;
         _closedByDeactivateUtc = DateTime.MinValue;
         _mode = LauncherMode.Home;
@@ -421,19 +452,22 @@ public partial class LauncherWindow : Window
             SearchLayer.Visibility = Visibility.Collapsed;
             SearchLayer.Opacity = 0;
 
-            var mon = _controller.Monitors.ResolveTargetMonitor();
+            var mon = _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
+            _activeMonitor = mon;
             sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
             sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
             Left = Math.Round((mon.DipLeft + (mon.DipWidth - Width) / 2.0) * sx) / sx;
             Top = Math.Round((mon.DipTop + Math.Max(28, (mon.DipHeight - Height) / 2.0 - 18)) * sy) / sy;
 
+            LauncherFrame.RenderTransformOrigin = new Point(0.5, 0.14);
             LauncherFrame.Width = HomeWidth;
             LauncherFrame.Height = HomeHeight;
             LauncherFrame.Opacity = 0;
-            double startY = _controller.PinnedStore.Settings.InvertedLayout ? -22.0 : 22.0;
+            double startY = _controller.PinnedStore.Settings.InvertedLayout ? -16.0 : 16.0;
             FrameTranslate.Y = startY;
-            FrameScale.ScaleX = 0.965;
-            FrameScale.ScaleY = 0.965;
+            FrameScale.ScaleX = 0.96;
+            FrameScale.ScaleY = 0.96;
+            HomeLayer.Opacity = 0.0;
 
             if (!IsVisible) Show();
             EnsureForeground();
@@ -448,18 +482,40 @@ public partial class LauncherWindow : Window
             _openingGuard = false;
         }
 
-        double enterY = _controller.PinnedStore.Settings.InvertedLayout ? -22.0 : 22.0;
+        double enterY = _controller.PinnedStore.Settings.InvertedLayout ? -16.0 : 16.0;
 
-        SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+        void StartEntranceSprings()
         {
-            LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
-        });
-        SpringMotion.AnimateFrom(this, "open-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "open-sc", 0.965, 1.0, FluidEnter with { Precision = 0.002 }, v =>
+            SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
+            });
+            SpringMotion.AnimateFrom(this, "open-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
+            SpringMotion.AnimateFrom(this, "open-sc", 0.96, 1.0, FluidEnter with { Precision = 0.0015 }, v =>
+            {
+                FrameScale.ScaleX = v;
+                FrameScale.ScaleY = v;
+            });
+            SpringMotion.AnimateFrom(this, "layer-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0);
+            }, delaySeconds: 0.03);
+        }
+
+        if (!_hasRenderedOnce)
         {
-            FrameScale.ScaleX = v;
-            FrameScale.ScaleY = v;
-        });
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!_isOpen || _isClosing || _openSeq != openSeq) return;
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }));
+        }
+        else
+        {
+            StartEntranceSprings();
+        }
     }
 
     private void OpenFresh()
@@ -472,6 +528,7 @@ public partial class LauncherWindow : Window
         _isClosing = false;
         _openingGuard = true;
         _openedFromStartMenu = false;
+        int openSeq = ++_openSeq;
         _openedUtc = DateTime.UtcNow;
         _closedByDeactivateUtc = DateTime.MinValue;
         _mode = LauncherMode.Home;
@@ -505,17 +562,20 @@ public partial class LauncherWindow : Window
             SearchLayer.Visibility = Visibility.Collapsed;
             SearchLayer.Opacity = 0;
 
-            var mon = _controller.Monitors.ResolveTargetMonitor();
+            var mon = _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
+            _activeMonitor = mon;
             double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
             double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
             Left = Math.Round((mon.DipLeft + (mon.DipWidth - Width) / 2.0) * sx) / sx;
             Top = Math.Round((mon.DipTop + Math.Max(28, (mon.DipHeight - Height) / 2.0 - 18)) * sy) / sy;
 
+            LauncherFrame.RenderTransformOrigin = new Point(0.5, 0.14);
             LauncherFrame.Opacity = 0;
-            FrameTranslate.Y = 26;
-            FrameScale.ScaleX = 0.945;
-            FrameScale.ScaleY = 0.945;
+            FrameTranslate.Y = 18;
+            FrameScale.ScaleX = 0.935;
+            FrameScale.ScaleY = 0.935;
             HomeTranslate.Y = 0;
+            HomeLayer.Opacity = 0.0;
 
             if (!IsVisible) Show();
             EnsureForeground();
@@ -530,24 +590,48 @@ public partial class LauncherWindow : Window
             _openingGuard = false;
         }
 
-        SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+        void StartEntranceSprings()
         {
-            LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
-        });
-        SpringMotion.AnimateFrom(this, "open-y", 26.0, 0.0, FluidEnter, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "open-sc", 0.945, 1.0, FluidEnter with { Precision = 0.002 }, v =>
+            SpringMotion.AnimateFrom(this, "open-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
+            });
+            SpringMotion.AnimateFrom(this, "open-y", 18.0, 0.0, FluidEnter, v => FrameTranslate.Y = v);
+            SpringMotion.AnimateFrom(this, "open-sc", 0.935, 1.0, FluidEnter with { Precision = 0.0015 }, v =>
+            {
+                FrameScale.ScaleX = v;
+                FrameScale.ScaleY = v;
+            });
+            SpringMotion.AnimateFrom(this, "layer-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0);
+            }, delaySeconds: 0.03);
+        }
+
+        if (!_hasRenderedOnce)
         {
-            FrameScale.ScaleX = v;
-            FrameScale.ScaleY = v;
-        });
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!_isOpen || _isClosing || _openSeq != openSeq) return;
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }));
+        }
+        else
+        {
+            StartEntranceSprings();
+        }
     }
 
     internal void DismissForStartMenuHandoff()
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
         if (!IsVisible) return;
         _isOpen = false;
         _isClosing = true;
+        _activeMonitor = null;
         _openedFromStartMenu = false;
         _closedByDeactivateUtc = DateTime.MinValue;
         CloseProfilePopover();
@@ -571,19 +655,23 @@ public partial class LauncherWindow : Window
     private void CloseAnimated(bool fromDeactivate = false)
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
         if (!_isOpen || _isClosing) return;
         _isOpen = false;
         _isClosing = true;
+        _activeMonitor = null;
         _openedFromStartMenu = false;
         _closedByDeactivateUtc = fromDeactivate ? DateTime.UtcNow : DateTime.MinValue;
         CloseProfilePopover();
-        SpringMotion.CancelByOwner(this);
+        SpringMotion.Cancel(this, "layer-op");
+        SpringMotion.Cancel(this, "frame-w");
+        SpringMotion.Cancel(this, "frame-h");
 
         double startOp = LauncherFrame.Opacity;
         double startY = FrameTranslate.Y;
         double startSc = FrameScale.ScaleX;
 
-        SpringMotion.AnimateFrom(this, "close-op", startOp, 0.0, FluidDismiss with { Precision = 0.01 }, v =>
+        SpringMotion.Animate(this, "open-op", startOp, 0.0, SpringPreset.SmoothFadeOut, v =>
         {
             LauncherFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
         }, () =>
@@ -591,9 +679,15 @@ public partial class LauncherWindow : Window
             _isClosing = false;
             if (fromDeactivate) _closedByDeactivateUtc = DateTime.UtcNow;
             Hide();
+            AllAppsPanel.Children.Clear();
+            ResultsPanel.Children.Clear();
+            _displayedDetailId = null;
+            _displayedDetailTarget = null;
+            _displayedDetailSubtitle = null;
+            _controller.ScheduleIdleMemoryTrim();
         });
-        SpringMotion.AnimateFrom(this, "close-y", startY, 16.0, FluidDismiss, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "close-sc", startSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
+        SpringMotion.Animate(this, "open-y", startY, 12.0, FluidDismiss, v => FrameTranslate.Y = v);
+        SpringMotion.Animate(this, "open-sc", startSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
         {
             FrameScale.ScaleX = v;
             FrameScale.ScaleY = v;
@@ -641,6 +735,12 @@ public partial class LauncherWindow : Window
         }
     }
 
+    public void RefreshTheme()
+    {
+        _isDark = ResolveDarkTheme();
+        ApplyThemeAndLabels();
+    }
+
     private void ApplyThemeAndLabels()
     {
         FlowDirection = Loc.IsRtl ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
@@ -649,7 +749,13 @@ public partial class LauncherWindow : Window
         _displayedDetailSubtitle = null;
 
         var p = Palette;
-        ShellBorder.Background = p.ShellBg;
+        if (_controller.TryGetWallpaperAccent(_isDark, out var wpAcc))
+        {
+            _accentColor = wpAcc;
+        }
+        ShellBorder.Background = _controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad)
+            ? wpGrad
+            : p.ShellBg;
         ShellBorder.BorderBrush = p.ShellBorder;
         SearchHeaderBorder.BorderBrush = p.Divider;
         HomeFooterBorder.BorderBrush = p.Divider;
@@ -696,6 +802,8 @@ public partial class LauncherWindow : Window
 
         ProfilePopover.Background = p.PopoverBg;
         ProfilePopover.BorderBrush = p.PopoverBorder;
+        ContextMenuPopover.Background = p.PopoverBg;
+        ContextMenuPopover.BorderBrush = p.PopoverBorder;
 
         SearchPlaceholder.Text = Loc.T("launcher.searchPlaceholder");
         PinnedHeaderText.Text = Loc.T("launcher.pinned");
@@ -777,6 +885,144 @@ public partial class LauncherWindow : Window
     private void CloseProfilePopover()
     {
         ProfilePopoverBackdrop.Visibility = Visibility.Collapsed;
+        CloseContextMenu();
+    }
+
+    private void CloseContextMenu()
+    {
+        ContextMenuBackdrop.Visibility = Visibility.Collapsed;
+    }
+
+    private void ContextMenuBackdrop_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        CloseContextMenu();
+    }
+
+    private void AddContextMenuItem(string glyph, string label, Action onClick, bool closeLauncher = false)
+    {
+        var p = Palette;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            FontFamily = IconFont,
+            FontSize = 13.5,
+            Foreground = p.SecondaryFg,
+            Width = 22,
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        row.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontFamily = UiFont,
+            FontSize = 12.5,
+            Foreground = p.PrimaryFg,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var bd = new Border
+        {
+            Height = 34,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(10, 0, 12, 0),
+            Background = Brushes.Transparent,
+            Child = row,
+        };
+        var btn = new Button
+        {
+            Style = (Style)Resources["LauncherCleanBtn"],
+            Content = bd,
+        };
+        btn.MouseEnter += (_, _) => bd.Background = p.HoverStrongBg;
+        btn.MouseLeave += (_, _) => bd.Background = Brushes.Transparent;
+        btn.Click += (_, _) =>
+        {
+            CloseContextMenu();
+            if (closeLauncher) CloseAnimated();
+            onClick();
+        };
+        ContextMenuPanel.Children.Add(btn);
+    }
+
+    private void ShowEntryContextMenu(LauncherEntry entry, System.Windows.Point posInFrame)
+    {
+        CloseProfilePopover();
+        ContextMenuPanel.Children.Clear();
+
+        if (entry.Kind == LauncherItemKind.App)
+        {
+            bool isPinned = _controller.LauncherIndex.IsPinnedToStart(
+                entry,
+                _controller.WindowTracker.CurrentApps,
+                _controller.PinnedStore);
+
+            AddContextMenuItem("\uE8A7", Loc.T("common.open"), () => ExecutePrimaryAction(entry));
+
+            bool hasRealPath = !string.IsNullOrWhiteSpace(entry.TargetPath)
+                && !entry.TargetPath.StartsWith("ms-", StringComparison.OrdinalIgnoreCase)
+                && !entry.TargetPath.StartsWith("cmd:", StringComparison.OrdinalIgnoreCase);
+
+            if (hasRealPath)
+            {
+                AddContextMenuItem("\uE7EF", Loc.T("launcher.action.runAdmin"), () => LaunchEntryProcess(entry, runAsAdmin: true));
+            }
+
+            AddContextMenuItem(
+                isPinned ? "\uE77A" : "\uE718",
+                Loc.T(isPinned ? "start.unpinFromStart" : "start.pinToStart"),
+                () =>
+                {
+                    _controller.LauncherIndex.ToggleStartPin(
+                        entry,
+                        _controller.WindowTracker.CurrentApps,
+                        _controller.PinnedStore);
+                    _homePinnedSig = string.Empty;
+                    EnsureHomePopulated();
+                    if (string.Equals(_displayedDetailId, entry.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _displayedDetailId = null;
+                        PopulateDetailCard(entry, animate: false, _searchGen);
+                    }
+                });
+
+            if (hasRealPath)
+            {
+                AddContextMenuItem("\uE8B7", Loc.T("launcher.action.openLocation"), () => AppActionHelper.RevealInExplorer(entry.TargetPath), closeLauncher: true);
+            }
+
+            AddContextMenuItem("\uE74D", Loc.T("launcher.action.uninstall"), () => AppActionHelper.TryUninstallApp(entry), closeLauncher: true);
+        }
+        else if (entry.Kind is LauncherItemKind.File or LauncherItemKind.Folder)
+        {
+            AddContextMenuItem("\uE8A7", Loc.T("common.open"), () => ExecutePrimaryAction(entry));
+            AddContextMenuItem("\uE8B7", Loc.T("launcher.action.openLocation"), () => AppActionHelper.RevealInExplorer(entry.TargetPath), closeLauncher: true);
+            AddContextMenuItem("\uE8C8", Loc.T("settings.about.copyPath"), () =>
+            {
+                try { Clipboard.SetText(entry.TargetPath); } catch { }
+            }, closeLauncher: true);
+        }
+        else if (entry.Kind == LauncherItemKind.Calculator)
+        {
+            AddContextMenuItem("\uE8C8", Loc.T("launcher.action.copyResult"), () => CopyTextAndClose(entry.TargetPath));
+        }
+        else
+        {
+            AddContextMenuItem("\uE8A7", Loc.T("common.open"), () => ExecutePrimaryAction(entry));
+        }
+
+        ContextMenuBackdrop.Visibility = Visibility.Visible;
+        ContextMenuPopover.Measure(new System.Windows.Size(320, 400));
+
+        double menuW = Math.Max(210, ContextMenuPopover.DesiredSize.Width);
+        double menuH = ContextMenuPopover.DesiredSize.Height;
+        double frameW = LauncherFrame.ActualWidth > 0 ? LauncherFrame.ActualWidth : LauncherFrame.Width;
+        double frameH = LauncherFrame.ActualHeight > 0 ? LauncherFrame.ActualHeight : LauncherFrame.Height;
+        double x = Math.Clamp(posInFrame.X, 10, Math.Max(10, frameW - menuW - 10));
+        double y = Math.Clamp(posInFrame.Y, 10, Math.Max(10, frameH - menuH - 12));
+        Canvas.SetLeft(ContextMenuPopover, x);
+        Canvas.SetTop(ContextMenuPopover, y);
     }
 
     private void ProfilePopoverBackdrop_MouseDown(object sender, MouseButtonEventArgs e)
@@ -866,6 +1112,11 @@ public partial class LauncherWindow : Window
         };
         btn.MouseEnter += (_, _) => bd.Background = p.HoverBg;
         btn.MouseLeave += (_, _) => bd.Background = Brushes.Transparent;
+        btn.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ShowEntryContextMenu(entry, e.GetPosition(LauncherFrame));
+        };
         btn.Click += (_, _) => ExecutePrimaryAction(entry);
         return btn;
     }
@@ -923,6 +1174,11 @@ public partial class LauncherWindow : Window
         };
         btn.MouseEnter += (_, _) => bd.Background = p.HoverBg;
         btn.MouseLeave += (_, _) => bd.Background = Brushes.Transparent;
+        btn.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ShowEntryContextMenu(entry, e.GetPosition(LauncherFrame));
+        };
         btn.Click += (_, _) => ExecutePrimaryAction(entry);
         return btn;
     }
@@ -1060,6 +1316,11 @@ public partial class LauncherWindow : Window
             };
             btn.MouseEnter += (_, _) => bd.Background = p.HoverBg;
             btn.MouseLeave += (_, _) => bd.Background = Brushes.Transparent;
+            btn.MouseRightButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                ShowEntryContextMenu(entry, e.GetPosition(LauncherFrame));
+            };
             btn.Click += (_, _) => ExecutePrimaryAction(entry);
             AllAppsPanel.Children.Add(btn);
         }
@@ -1071,8 +1332,9 @@ public partial class LauncherWindow : Window
         LauncherMode prev = _mode;
         _mode = next;
         CloseProfilePopover();
+        SpringMotion.Cancel(this, "layer-op");
 
-        var mon = _controller.Monitors.ResolveTargetMonitor();
+        var mon = _activeMonitor ?? _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
 
@@ -1082,12 +1344,12 @@ public partial class LauncherWindow : Window
         double stepX = 2.0 / sx;
         double stepY = 2.0 / sy;
 
-        SpringMotion.Animate(this, "frame-w", LauncherFrame.Width, targetW, SpringPreset.Snappy with { Precision = 0.12 }, v =>
+        SpringMotion.Animate(this, "frame-w", LauncherFrame.Width, targetW, SpringPreset.SmoothFollow with { Precision = 0.12 }, v =>
         {
             double snapped = Math.Round(v / stepX) * stepX;
             if (Math.Abs(LauncherFrame.Width - snapped) > 0.001) LauncherFrame.Width = snapped;
         });
-        SpringMotion.Animate(this, "frame-h", LauncherFrame.Height, targetH, SpringPreset.Snappy with { Precision = 0.12 }, v =>
+        SpringMotion.Animate(this, "frame-h", LauncherFrame.Height, targetH, SpringPreset.SmoothFollow with { Precision = 0.12 }, v =>
         {
             double snapped = Math.Round(v / stepY) * stepY;
             if (Math.Abs(LauncherFrame.Height - snapped) > 0.001) LauncherFrame.Height = snapped;
@@ -1255,6 +1517,17 @@ public partial class LauncherWindow : Window
                 PopulateDetailCard(entry, animate: true, _searchGen);
             }
         };
+        btn.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_selectedIndex != index)
+            {
+                _selectedIndex = index;
+                UpdateResultSelectionVisuals(animate: true);
+                PopulateDetailCard(entry, animate: true, _searchGen);
+            }
+            ShowEntryContextMenu(entry, e.GetPosition(LauncherFrame));
+        };
         btn.Click += (_, _) => ExecutePrimaryAction(entry);
 
         return (btn, new ResultRowVisual { EnterBadge = enterBadge });
@@ -1323,20 +1596,42 @@ public partial class LauncherWindow : Window
         switch (entry.Kind)
         {
             case LauncherItemKind.App:
+                bool isPinned = _controller.LauncherIndex.IsPinnedToStart(
+                    entry,
+                    _controller.WindowTracker.CurrentApps,
+                    _controller.PinnedStore);
                 AddDetailAction("\uE8A7", Loc.T("common.open"), new[] { "↵" }, () => ExecutePrimaryAction(entry));
                 AddDetailAction("\uE8A9", Loc.T("launcher.action.newWindow"), null, () => LaunchEntryProcess(entry, runAsAdmin: false));
                 if (hasFilePath)
                 {
                     AddDetailAction("\uE7EF", Loc.T("launcher.action.runAdmin"), new[] { "Ctrl", "Shift" }, () => LaunchEntryProcess(entry, runAsAdmin: true));
-                    AddDetailAction("\uE8B7", Loc.T("launcher.action.openLocation"), null, () => RevealInExplorer(entry.TargetPath));
                 }
-                AddDetailAction("\uE74D", Loc.T("launcher.action.uninstall"), null, () => { CloseAnimated(); LaunchShellUri("ms-settings:appsfeatures"); });
+                AddDetailAction(
+                    isPinned ? "\uE77A" : "\uE718",
+                    Loc.T(isPinned ? "start.unpinFromStart" : "start.pinToStart"),
+                    null,
+                    () =>
+                    {
+                        _controller.LauncherIndex.ToggleStartPin(
+                            entry,
+                            _controller.WindowTracker.CurrentApps,
+                            _controller.PinnedStore);
+                        _homePinnedSig = string.Empty;
+                        EnsureHomePopulated();
+                        _displayedDetailId = null;
+                        PopulateDetailCard(entry, animate: false, _searchGen);
+                    });
+                if (hasFilePath)
+                {
+                    AddDetailAction("\uE8B7", Loc.T("launcher.action.openLocation"), null, () => { CloseAnimated(); AppActionHelper.RevealInExplorer(entry.TargetPath); });
+                }
+                AddDetailAction("\uE74D", Loc.T("launcher.action.uninstall"), null, () => { CloseAnimated(); AppActionHelper.TryUninstallApp(entry); });
                 break;
 
             case LauncherItemKind.File:
             case LauncherItemKind.Folder:
                 AddDetailAction("\uE8A7", Loc.T("common.open"), new[] { "↵" }, () => ExecutePrimaryAction(entry));
-                AddDetailAction("\uE8B7", Loc.T("launcher.action.openLocation"), null, () => RevealInExplorer(entry.TargetPath));
+                AddDetailAction("\uE8B7", Loc.T("launcher.action.openLocation"), null, () => { CloseAnimated(); AppActionHelper.RevealInExplorer(entry.TargetPath); });
                 AddDetailAction("\uE8C8", Loc.T("settings.about.copyPath"), null, () => CopyTextAndClose(entry.TargetPath));
                 break;
 
@@ -1564,6 +1859,8 @@ public partial class LauncherWindow : Window
         CloseAnimated();
         try
         {
+            _controller.FocusHandoff.ExpectLaunch(entry.TargetPath, entry.Name, entry.AppsFolderId);
+
             if (runAsAdmin && !string.IsNullOrWhiteSpace(entry.TargetPath))
             {
                 string resolved = LauncherIndexService.ResolveExecutablePath(entry.TargetPath);
@@ -1684,6 +1981,11 @@ public partial class LauncherWindow : Window
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
+            if (ContextMenuBackdrop.Visibility == Visibility.Visible)
+            {
+                CloseContextMenu();
+                return;
+            }
             if (ProfilePopoverBackdrop.Visibility == Visibility.Visible)
             {
                 CloseProfilePopover();
@@ -1743,29 +2045,6 @@ public partial class LauncherWindow : Window
         return !SystemStatusService.ReadSystemUsesLightTheme();
     }
 
-    private static Color ResolveAccentColor(bool isDark)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM");
-            if (key?.GetValue("AccentColor") is int rawInt)
-            {
-                uint abgr = unchecked((uint)rawInt);
-                byte r = (byte)(abgr & 0xFF);
-                byte g = (byte)((abgr >> 8) & 0xFF);
-                byte b = (byte)((abgr >> 16) & 0xFF);
-                if (isDark)
-                {
-                    return Color.FromRgb(
-                        (byte)Math.Clamp((int)(r * 0.72 + 72), 80, 255),
-                        (byte)Math.Clamp((int)(g * 0.72 + 72), 80, 255),
-                        (byte)Math.Clamp((int)(b * 0.72 + 72), 80, 255));
-                }
-                return Color.FromRgb(r, g, b);
-            }
-        }
-        catch { }
-
-        return isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);
-    }
+    private static Color ResolveAccentColor(bool isDark) =>
+        isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);
 }

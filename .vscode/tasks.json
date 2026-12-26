@@ -2,62 +2,30 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
-			"label": "Run Sertach UI Development (PowerShell)",
+			"label": "Build Sertach UI Release",
 			"type": "process",
-			"command": "powershell.exe",
+			"command": "dotnet",
 			"args": [
-				"-NoLogo",
-				"-NoProfile",
-				"-ExecutionPolicy",
-				"Bypass",
-				"-File",
-				"${workspaceFolder}\\start-sertachui-dev.ps1"
+				"build",
+				"${workspaceFolder}\\shell\\SertachUI\\sertachUI.csproj",
+				"-c",
+				"Release",
+				"--nologo"
 			],
-			"options": {
-				"cwd": "${workspaceFolder}"
-			},
 			"isBackground": false,
-			"problemMatcher": []
+			"problemMatcher": "$msCompile"
 		},
 		{
-			"label": "Stop Sertach UI Development",
-			"type": "shell",
+			"label": "Run Sertach UI Release",
+			"type": "process",
 			"command": "dotnet",
 			"args": [
 				"run",
-				"--no-build",
 				"--project",
-				"${workspaceFolder}\\shell\\SertachUI\\SertachUI.csproj",
-				"--configuration",
-				"Debug",
-				"--",
-				"--shutdown"
+				"${workspaceFolder}\\shell\\SertachUI\\sertachUI.csproj",
+				"-c",
+				"Release"
 			],
-			"options": {
-				"cwd": "${workspaceFolder}",
-				"shell": {
-					"executable": "powershell.exe",
-					"args": [
-						"-NoLogo",
-						"-NoProfile",
-						"-Command"
-					]
-				}
-			},
-			"isBackground": false,
-			"problemMatcher": []
-		},
-		{
-			"label": "Build Sertach UI Frontend",
-			"type": "process",
-			"command": "npm",
-			"args": [
-				"run",
-				"build"
-			],
-			"options": {
-				"cwd": "${workspaceFolder}\\ui"
-			},
 			"isBackground": false,
 			"problemMatcher": []
 		},
@@ -67,16 +35,15 @@
 			"command": "dotnet",
 			"args": [
 				"publish",
-				"${workspaceFolder}\\shell\\SertachUI\\SertachUI.csproj",
-				"--configuration",
+				"${workspaceFolder}\\shell\\SertachUI\\sertachUI.csproj",
+				"-c",
 				"Release",
 				"--output",
-				"${workspaceFolder}\\publish"
+				"${workspaceFolder}\\publish",
+				"--nologo"
 			],
-			"dependsOn": "Build Sertach UI Frontend",
-			"dependsOrder": "sequence",
 			"isBackground": false,
-			"problemMatcher": []
+			"problemMatcher": "$msCompile"
 		},
 		{
 			"label": "Run Sertach UI EXE",
@@ -91,12 +58,19 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "Stop Sertach UI EXE",
-			"type": "process",
-			"command": "${workspaceFolder}\\publish\\SertachUI.exe",
-			"args": [
-				"--shutdown"
-			],
+			"label": "Stop Sertach UI",
+			"type": "shell",
+			"command": "Get-Process SertachUI -ErrorAction SilentlyContinue | Stop-Process -Force",
+			"options": {
+				"shell": {
+					"executable": "powershell.exe",
+					"args": [
+						"-NoLogo",
+						"-NoProfile",
+						"-Command"
+					]
+				}
+			},
 			"isBackground": false,
 			"problemMatcher": []
 		}

@@ -8,23 +8,34 @@
         ShowInTaskbar="False"
         Topmost="True"
         SizeToContent="WidthAndHeight">
-    <Border x:Name="CardBorder"
-            CornerRadius="16"
-            Padding="7"
-            MinWidth="228"
-            BorderThickness="1"
-            Background="#E6141822"
-            BorderBrush="#26FFFFFF"
-            RenderTransformOrigin="0.5,1">
-        <Border.RenderTransform>
+    <Grid x:Name="CardFrame"
+          RenderTransformOrigin="0.5,1">
+        <Grid.RenderTransform>
             <TransformGroup>
                 <ScaleTransform x:Name="CardScale" ScaleX="1" ScaleY="1" />
                 <TranslateTransform x:Name="CardSlide" X="0" Y="0" />
             </TransformGroup>
-        </Border.RenderTransform>
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.48" Color="#000000" />
-        </Border.Effect>
-        <StackPanel x:Name="MenuStack" />
-    </Border>
+        </Grid.RenderTransform>
+        <Border CornerRadius="16"
+                Background="{Binding Background, ElementName=CardBorder}"
+                IsHitTestVisible="False">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.48" Color="#000000" />
+            </Border.Effect>
+        </Border>
+        <Border x:Name="CardBorder"
+                CornerRadius="16"
+                Padding="7"
+                MinWidth="228"
+                BorderThickness="1"
+                Background="#E6141822"
+                BorderBrush="#26FFFFFF"
+                UseLayoutRounding="True"
+                SnapsToDevicePixels="True"
+                TextOptions.TextFormattingMode="Display"
+                TextOptions.TextRenderingMode="ClearType"
+                RenderOptions.ClearTypeHint="Enabled">
+            <StackPanel x:Name="MenuStack" />
+        </Border>
+    </Grid>
 </Window>

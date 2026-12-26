@@ -40,6 +40,9 @@ public sealed class DockAppDto
     [JsonPropertyName("minimized")]
     public bool Minimized { get; set; }
 
+    [JsonPropertyName("flashing")]
+    public bool Flashing { get; set; }
+
     [JsonPropertyName("windowCount")]
     public int WindowCount { get; set; }
 
@@ -199,6 +202,9 @@ public sealed class ShellSettingsDto
     [JsonPropertyName("theme")]
     public string Theme { get; set; } = "adaptive"; // "adaptive" | "scrim" | "dark" | "light"
 
+    [JsonPropertyName("wallpaperTintEnabled")]
+    public bool WallpaperTintEnabled { get; set; } = true;
+
     [JsonPropertyName("iconStyle")]
     public string IconStyle { get; set; } = "original"; // "original" | "light-tile" | "dark-tile"
 
@@ -207,6 +213,12 @@ public sealed class ShellSettingsDto
 
     [JsonPropertyName("dockMagnification")]
     public bool DockMagnification { get; set; } = true;
+
+    [JsonPropertyName("topBarSize")]
+    public string TopBarSize { get; set; } = "medium"; // "small" | "medium" | "large"
+
+    [JsonPropertyName("dockSize")]
+    public string DockSize { get; set; } = "medium"; // "small" | "medium" | "large"
 
     [JsonPropertyName("showDesktopWidgets")]
     public bool ShowDesktopWidgets { get; set; } = true;
@@ -222,6 +234,9 @@ public sealed class ShellSettingsDto
 
     [JsonPropertyName("targetMonitorDevice")]
     public string TargetMonitorDevice { get; set; } = "primary";
+
+    [JsonPropertyName("popupsFollowCursorMonitor")]
+    public bool PopupsFollowCursorMonitor { get; set; } = true;
 
     [JsonPropertyName("islandHudEnabled")]
     public bool IslandHudEnabled { get; set; } = true;
@@ -247,6 +262,9 @@ public sealed class ShellSettingsDto
     [JsonPropertyName("islandLiveOtp")]
     public bool IslandLiveOtp { get; set; } = true;
 
+    [JsonPropertyName("islandLiveScreenshots")]
+    public bool IslandLiveScreenshots { get; set; } = true;
+
     [JsonPropertyName("altTabEnabled")]
     public bool AltTabEnabled { get; set; } = true;
 
@@ -258,6 +276,18 @@ public sealed class ShellSettingsDto
 
     [JsonPropertyName("showPhoneCompanion")]
     public bool ShowPhoneCompanion { get; set; } = true;
+
+    [JsonPropertyName("clipboardHistoryEnabled")]
+    public bool ClipboardHistoryEnabled { get; set; } = true;
+
+    [JsonPropertyName("clipboardWinVEnabled")]
+    public bool ClipboardWinVEnabled { get; set; } = true;
+
+    [JsonPropertyName("autoCheckUpdates")]
+    public bool AutoCheckUpdates { get; set; } = true;
+
+    [JsonPropertyName("hasCompletedOnboarding")]
+    public bool HasCompletedOnboarding { get; set; } = true;
 
     [JsonPropertyName("startPinnedAppIds")]
     public List<string>? StartPinnedAppIds { get; set; }

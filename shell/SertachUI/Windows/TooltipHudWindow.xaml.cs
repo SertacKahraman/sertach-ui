@@ -69,6 +69,12 @@ public partial class TooltipHudWindow : Window
             }
         };
 
+        Closed += (_, _) =>
+        {
+            _autoHideTimer.Stop();
+            _leaveHideTimer.Stop();
+        };
+
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;

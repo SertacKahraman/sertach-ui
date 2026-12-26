@@ -36,16 +36,23 @@ namespace SertachUI.Windows;
 /// </summary>
 public partial class AltTabWindow : Window
 {
-    private const double CardWidth = 264;
-    private const double CardHeight = 208;
-    private const double CardGap = 10;
-    private const double CardStride = CardWidth + CardGap;
-    private const double PreviewWidth = 250;
-    private const double PreviewHeight = 142;
-    private const double PreviewRadius = 13;
-    private const double PanelCornerRadius = 26;
-    private const double HorizontalChrome = 32; // Content Grid L+R (16+16)
-    private const double VerticalChrome = 75;   // Content Grid T+B (16+14) + footer (34+11)
+    private const double DefaultCardWidth = 276;
+    private const double DefaultCardHeight = 208;
+    private const double MinCardWidth = 196;
+    private const double CardGap = 6;
+    private const double RowGap = 6;
+    private const double DefaultPreviewWidth = 264;
+    private const double DefaultPreviewHeight = 150;
+    private const double CardChromeX = 12; // padding L+R (6+6)
+    private const double CardChromeY = 58; // padding T+B (6+5) + meta (38+4+4+1)
+    private const double PreviewAspect = DefaultPreviewHeight / DefaultPreviewWidth;
+    private const double PreviewRadius = 11;
+    private const double PanelCornerRadius = 24;
+    private const double SidePad = 12;
+    private const double HorizontalChrome = SidePad * 2; // 24
+    private const double TopPad = 12;
+    private const double FooterBottomOffset = 50; // footer gap (8) + height (32) + bottom pad (10)
+    private const double VerticalChrome = TopPad + FooterBottomOffset; // 62
     private const double OuterPadLeft = 18;
     private const double OuterPadTop = 14;
     private const double OuterPadRight = 18;
@@ -192,6 +199,10 @@ public partial class AltTabWindow : Window
     {
         public Border Root { get; init; } = null!;
         public Border MetaHighlight { get; init; } = null!;
+        public double X { get; init; }
+        public double Y { get; init; }
+        public int Row { get; init; }
+        public int Col { get; init; }
     }
 
     private readonly ShellController _controller;
@@ -205,10 +216,22 @@ public partial class AltTabWindow : Window
     private IntPtr _thumbHwnd;
 
     private IntPtr _hwnd;
+    private MonitorInfo? _sessionMonitor;
+    private double _cardWidth = DefaultCardWidth;
+    private double _cardHeight = DefaultCardHeight;
+    private double _previewWidth = DefaultPreviewWidth;
+    private double _previewHeight = DefaultPreviewHeight;
+    private int _sessionMaxCols = 5;
     private double _sessionMaxPanelWidthDip;
+    private double _sessionMaxPanelHeightDip;
     private double _panelWidthDip;
     private double _panelHeightDip;
+    private int _columnsPerRow = 1;
+    private int _rowCount = 1;
     private int _selectedIndex;
+
+    private double CardStride => _cardWidth + CardGap;
+    private double RowStride => _cardHeight + RowGap;
     private int _lastActiveVisualIndex = -1;
     private bool _isOpen;
     private bool _openingGuard;
@@ -315,6 +338,37 @@ public partial class AltTabWindow : Window
         SetSelectedIndex(next, animate: true);
     }
 
+    public void StepRow(int rowDelta)
+    {
+        if (!_isOpen || _filteredItems.Count <= 1 || _cardVisuals.Count == 0 || rowDelta == 0 || _rowCount <= 1) return;
+
+        int currentIdx = Math.Clamp(_selectedIndex, 0, _cardVisuals.Count - 1);
+        var current = _cardVisuals[currentIdx];
+        int targetRow = (current.Row + rowDelta + _rowCount) % _rowCount;
+        if (targetRow == current.Row) return;
+
+        double targetCenterX = current.X + _cardWidth / 2.0;
+        int bestIdx = currentIdx;
+        double bestDist = double.MaxValue;
+
+        for (int i = 0; i < _cardVisuals.Count; i++)
+        {
+            var cv = _cardVisuals[i];
+            if (cv.Row != targetRow) continue;
+            double dist = Math.Abs((cv.X + _cardWidth / 2.0) - targetCenterX);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+
+        if (bestIdx != currentIdx)
+        {
+            SetSelectedIndex(bestIdx, animate: true);
+        }
+    }
+
     public void HandleAltReleased()
     {
         if (!_isOpen || _searchMode) return;
@@ -373,6 +427,7 @@ public partial class AltTabWindow : Window
         _isOpen = false;
         _openingGuard = false;
         _searchMode = false;
+        _sessionMonitor = null;
         _hook.IsSwitcherOpen = false;
         _hook.IsSearchMode = false;
 
@@ -391,6 +446,11 @@ public partial class AltTabWindow : Window
         {
             Hide();
         }
+        CardsPanel.Children.Clear();
+        _cardVisuals.Clear();
+        _allItems.Clear();
+        _filteredItems.Clear();
+        _controller.ScheduleIdleMemoryTrim();
 
         if (commitTarget != IntPtr.Zero)
         {
@@ -445,8 +505,8 @@ public partial class AltTabWindow : Window
             EmptyStateText.Opacity = 0.0;
             EmptyStateTranslate.Y = 0;
 
-            RebuildCards(snapSelection: true);
             UpdateLayoutAndPosition(_filteredItems.Count);
+            RebuildCards(snapSelection: true);
 
             if (Win32Native.GetCursorPos(out var cursorPt))
             {
@@ -488,13 +548,20 @@ public partial class AltTabWindow : Window
 
     private ThemePalette Palette => _isDark ? DarkPalette : LightPalette;
 
+    public void RefreshTheme()
+    {
+        if (IsVisible) ApplyTheme();
+    }
+
     private void ApplyTheme()
     {
         string themeSetting = _controller.PinnedStore.Settings.Theme ?? "adaptive";
         _isDark = !string.Equals(themeSetting, "light", StringComparison.OrdinalIgnoreCase);
 
         var p = Palette;
-        GlassBackdropPath.Fill = p.GlassFill;
+        GlassBackdropPath.Fill = _controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad)
+            ? wpGrad
+            : p.GlassFill;
         OuterRimBorder.BorderBrush = p.RimBorder;
         OuterHaloBorder.BorderBrush = p.HaloBorder;
         SelectionRing.BorderBrush = p.RingBorder;
@@ -579,26 +646,63 @@ public partial class AltTabWindow : Window
         {
             SelectionRing.Visibility = Visibility.Collapsed;
             EmptyStateText.Visibility = Visibility.Visible;
+            _columnsPerRow = 1;
+            _rowCount = 1;
             return;
         }
 
         SelectionRing.Visibility = Visibility.Visible;
         EmptyStateText.Visibility = Visibility.Collapsed;
 
-        for (int i = 0; i < _filteredItems.Count; i++)
+        int count = _filteredItems.Count;
+        int rows = Math.Max(1, _rowCount);
+        int cols = Math.Max(1, _columnsPerRow);
+
+        double stageW = cols * _cardWidth + Math.Max(0, cols - 1) * CardGap;
+        double stageH = rows * _cardHeight + Math.Max(0, rows - 1) * RowGap;
+        CardsStage.Width = stageW;
+        CardsStage.Height = stageH;
+        CardsPanel.Width = stageW;
+        CardsPanel.Height = stageH;
+
+        int basePerRow = count / rows;
+        int extra = count % rows;
+        int cardIdx = 0;
+        for (int row = 0; row < rows; row++)
         {
-            var item = _filteredItems[i];
-            bool isLast = i == _filteredItems.Count - 1;
-            var (visual, slot) = BuildCard(item, i, isLast);
-            _cardVisuals.Add(visual);
-            _slots.Add(slot);
-            CardsPanel.Children.Add(visual.Root);
+            int itemsInRow = basePerRow + (row < extra ? 1 : 0);
+            double rowW = itemsInRow * _cardWidth + Math.Max(0, itemsInRow - 1) * CardGap;
+            double rowStartX = Math.Round((stageW - rowW) / 2.0);
+            double y = row * RowStride;
+
+            for (int col = 0; col < itemsInRow; col++)
+            {
+                var item = _filteredItems[cardIdx];
+                double x = rowStartX + col * CardStride;
+                int capturedIdx = cardIdx;
+
+                var (visual, slot) = BuildCard(item, capturedIdx, x, y, row, col);
+                Canvas.SetLeft(visual.Root, x);
+                Canvas.SetTop(visual.Root, y);
+                _cardVisuals.Add(visual);
+                _slots.Add(slot);
+                CardsPanel.Children.Add(visual.Root);
+                cardIdx++;
+            }
         }
 
+        var selectedVisual = _cardVisuals[Math.Clamp(_selectedIndex, 0, _cardVisuals.Count - 1)];
         if (snapSelection)
         {
             SpringMotion.Cancel(this, "sel-x");
-            SelectionRingTransform.X = _selectedIndex * CardStride;
+            SpringMotion.Cancel(this, "sel-y");
+            SelectionRingTransform.X = selectedVisual.X;
+            SelectionRingTransform.Y = selectedVisual.Y;
+        }
+        else if (SelectionRingTransform.Y > stageH - _cardHeight + 1.0)
+        {
+            SpringMotion.Cancel(this, "sel-y");
+            SelectionRingTransform.Y = selectedVisual.Y;
         }
 
         for (int i = 0; i < _cardVisuals.Count; i++)
@@ -608,15 +712,15 @@ public partial class AltTabWindow : Window
         _lastActiveVisualIndex = _selectedIndex;
     }
 
-    private (CardVisual Visual, ThumbnailSlot Slot) BuildCard(AltTabWindowItem item, int index, bool isLast)
+    private (CardVisual Visual, ThumbnailSlot Slot) BuildCard(AltTabWindowItem item, int index, double x, double y, int row, int col)
     {
         var p = Palette;
         var iconBmp = WindowThumbnailCapture.DecodeDataUrlIcon(item.IconDataUrl);
 
         var previewGrid = new Grid
         {
-            Width = PreviewWidth,
-            Height = PreviewHeight,
+            Width = _previewWidth,
+            Height = _previewHeight,
             Background = HitTestTransparentBrush,
         };
 
@@ -693,7 +797,7 @@ public partial class AltTabWindow : Window
         };
         previewGrid.Children.Add(closeBtn);
 
-        var metaGrid = new Grid { Height = 40 };
+        var metaGrid = new Grid { Height = 38 };
         metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -750,7 +854,7 @@ public partial class AltTabWindow : Window
 
         var metaHighlight = new Border
         {
-            Margin = new Thickness(0, 5, 0, 0),
+            Margin = new Thickness(0, 4, 0, 0),
             Padding = new Thickness(6, 2, 6, 2),
             CornerRadius = new CornerRadius(11),
             Background = Brushes.Transparent,
@@ -763,11 +867,11 @@ public partial class AltTabWindow : Window
 
         var cardRoot = new Border
         {
-            Width = CardWidth,
-            Height = CardHeight,
-            Margin = new Thickness(0, 0, isLast ? 0 : CardGap, 0),
-            Padding = new Thickness(7, 7, 7, 6),
-            CornerRadius = new CornerRadius(18),
+            Width = _cardWidth,
+            Height = _cardHeight,
+            Margin = new Thickness(0),
+            Padding = new Thickness(6, 6, 6, 5),
+            CornerRadius = new CornerRadius(16),
             Cursor = Cursors.Hand,
             Background = Brushes.Transparent,
             Child = cardBody,
@@ -789,6 +893,10 @@ public partial class AltTabWindow : Window
             {
                 Root = cardRoot,
                 MetaHighlight = metaHighlight,
+                X = x,
+                Y = y,
+                Row = row,
+                Col = col,
             },
             new ThumbnailSlot
             {
@@ -802,15 +910,14 @@ public partial class AltTabWindow : Window
     {
         if (!_isOpen || _hwnd == IntPtr.Zero || _thumbHwnd == IntPtr.Zero) return;
 
-        var mon = _controller.Monitors.ResolveTargetMonitor();
+        var mon = _sessionMonitor ?? _controller.Monitors.ResolveTargetMonitor();
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
-        double frameOffsetX = Math.Max(0.0, (_sessionMaxPanelWidthDip - _panelWidthDip) / 2.0);
 
         int physX = (int)Math.Round((Left + OuterPadLeft) * sx);
         int physY = (int)Math.Round((Top + OuterPadTop) * sy);
         int physW = Math.Max(4, (int)Math.Round(_sessionMaxPanelWidthDip * sx));
-        int physH = Math.Max(4, (int)Math.Round(_panelHeightDip * sy));
+        int physH = Math.Max(4, (int)Math.Round(_sessionMaxPanelHeightDip * sy));
 
         // Ensure WPF CompositionTarget is initialized on the very 1st press
         if (_thumbHost != null && !_thumbHost.IsVisible)
@@ -839,8 +946,8 @@ public partial class AltTabWindow : Window
                 Point originDip = slot.SlotElement.TransformToAncestor(AltTabFrame).Transform(new Point(0, 0));
                 slot.CachedLeftDip = originDip.X;
                 slot.CachedTopDip = originDip.Y;
-                slot.CachedWidthDip = slot.SlotElement.ActualWidth > 2 ? slot.SlotElement.ActualWidth : PreviewWidth;
-                slot.CachedHeightDip = slot.SlotElement.ActualHeight > 2 ? slot.SlotElement.ActualHeight : PreviewHeight;
+                slot.CachedWidthDip = slot.SlotElement.ActualWidth > 2 ? slot.SlotElement.ActualWidth : _previewWidth;
+                slot.CachedHeightDip = slot.SlotElement.ActualHeight > 2 ? slot.SlotElement.ActualHeight : _previewHeight;
             }
             catch
             {
@@ -852,24 +959,27 @@ public partial class AltTabWindow : Window
 
     private void SyncThumbnailsAndCutouts(byte opacity = 255, bool useCachedBounds = false)
     {
-        if (!_isOpen || _thumbHwnd == IntPtr.Zero || _sessionMaxPanelWidthDip <= 0 || _panelHeightDip <= 0) return;
+        if (!_isOpen || _thumbHwnd == IntPtr.Zero || _sessionMaxPanelWidthDip <= 0 || _sessionMaxPanelHeightDip <= 0) return;
 
         if (!useCachedBounds)
         {
             RefreshCachedSlotBounds();
         }
 
-        var mon = _controller.Monitors.ResolveTargetMonitor();
+        var mon = _sessionMonitor ?? _controller.Monitors.ResolveTargetMonitor();
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
 
         double insetX = Math.Max(0.0, (_sessionMaxPanelWidthDip - _panelWidthDip) / 2.0);
-        double viewLeftDip = insetX + 16.0;
-        double viewRightDip = insetX + _panelWidthDip - 16.0;
+        double insetY = Math.Max(0.0, _sessionMaxPanelHeightDip - _panelHeightDip);
+        double viewLeftDip = insetX + SidePad;
+        double viewRightDip = insetX + _panelWidthDip - SidePad;
+        double viewTopDip = insetY + TopPad;
+        double viewBottomDip = _sessionMaxPanelHeightDip - FooterBottomOffset;
 
         var geometry = new GeometryGroup { FillRule = FillRule.EvenOdd };
         geometry.Children.Add(new RectangleGeometry(
-            new Rect(insetX, 0, _panelWidthDip, _panelHeightDip),
+            new Rect(insetX, insetY, _panelWidthDip, _panelHeightDip),
             PanelCornerRadius,
             PanelCornerRadius));
 
@@ -882,11 +992,14 @@ public partial class AltTabWindow : Window
             double slotW = slot.CachedWidthDip;
             double slotH = slot.CachedHeightDip;
             double slotRight = slotLeft + slotW;
+            double slotBottom = slotTop + slotH;
 
             double clipLeft = Math.Max(slotLeft, viewLeftDip);
             double clipRight = Math.Min(slotRight, viewRightDip);
+            double clipTop = Math.Max(slotTop, viewTopDip);
+            double clipBottom = Math.Min(slotBottom, viewBottomDip);
 
-            if (clipRight - clipLeft < 2.0)
+            if (clipRight - clipLeft < 2.0 || clipBottom - clipTop < 2.0)
             {
                 if (slot.ThumbnailHandle != IntPtr.Zero && (!slot.HasLastState || slot.LastVisible))
                 {
@@ -903,7 +1016,7 @@ public partial class AltTabWindow : Window
             }
 
             geometry.Children.Add(new RectangleGeometry(
-                new Rect(clipLeft, slotTop, clipRight - clipLeft, slotH),
+                new Rect(clipLeft, clipTop, clipRight - clipLeft, clipBottom - clipTop),
                 PreviewRadius,
                 PreviewRadius));
 
@@ -928,9 +1041,9 @@ public partial class AltTabWindow : Window
             var destRect = new Win32Native.RECT
             {
                 Left = (int)Math.Round(clipLeft * sx),
-                Top = (int)Math.Round(slotTop * sy),
+                Top = (int)Math.Round(clipTop * sy),
                 Right = (int)Math.Round(clipRight * sx),
-                Bottom = (int)Math.Round((slotTop + slotH) * sy),
+                Bottom = (int)Math.Round(clipBottom * sy),
             };
 
             if (slot.HasLastState
@@ -973,15 +1086,20 @@ public partial class AltTabWindow : Window
 
                 double leftFrac = (clipLeft - slotLeft) / slotW;
                 double rightFrac = (slotRight - clipRight) / slotW;
+                double topFrac = (clipTop - slotTop) / slotH;
+                double bottomFrac = (slotBottom - clipBottom) / slotH;
+
                 double adjLeft = cropX + cropW * leftFrac;
                 double adjRight = cropX + cropW * (1.0 - rightFrac);
+                double adjTop = cropY + cropH * topFrac;
+                double adjBottom = cropY + cropH * (1.0 - bottomFrac);
 
                 srcRect = new Win32Native.RECT
                 {
                     Left = (int)Math.Round(adjLeft),
-                    Top = (int)Math.Round(cropY),
+                    Top = (int)Math.Round(adjTop),
                     Right = Math.Max((int)Math.Round(adjLeft) + 1, (int)Math.Round(adjRight)),
-                    Bottom = Math.Max((int)Math.Round(cropY) + 1, (int)Math.Round(cropY + cropH)),
+                    Bottom = Math.Max((int)Math.Round(adjTop) + 1, (int)Math.Round(adjBottom)),
                 };
                 flags |= Win32Native.DWM_TNP_RECTSOURCE;
             }
@@ -1043,10 +1161,10 @@ public partial class AltTabWindow : Window
 
     private void SetSelectedIndex(int index, bool animate)
     {
-        if (_filteredItems.Count == 0) return;
+        if (_filteredItems.Count == 0 || _cardVisuals.Count == 0) return;
         int prev = _lastActiveVisualIndex;
         _selectedIndex = Math.Clamp(index, 0, _filteredItems.Count - 1);
-        double targetX = _selectedIndex * CardStride;
+        var target = _cardVisuals[_selectedIndex];
 
         if (animate)
         {
@@ -1054,14 +1172,23 @@ public partial class AltTabWindow : Window
                 this,
                 "sel-x",
                 SelectionRingTransform.X,
-                targetX,
+                target.X,
                 SpringPreset.Snappy,
                 v => SelectionRingTransform.X = v);
+            SpringMotion.Animate(
+                this,
+                "sel-y",
+                SelectionRingTransform.Y,
+                target.Y,
+                SpringPreset.Snappy,
+                v => SelectionRingTransform.Y = v);
         }
         else
         {
             SpringMotion.Cancel(this, "sel-x");
-            SelectionRingTransform.X = targetX;
+            SpringMotion.Cancel(this, "sel-y");
+            SelectionRingTransform.X = target.X;
+            SelectionRingTransform.Y = target.Y;
         }
 
         if (prev >= 0 && prev < _cardVisuals.Count && prev != _selectedIndex)
@@ -1088,73 +1215,154 @@ public partial class AltTabWindow : Window
 
     private void ScrollSelectedIntoView()
     {
-        if (_filteredItems.Count == 0) return;
-        double viewportW = CardsScrollViewer.ActualWidth > 0 ? CardsScrollViewer.ActualWidth : CardsScrollViewer.Width;
-        if (double.IsNaN(viewportW) || viewportW <= 0) return;
+        if (_filteredItems.Count == 0 || _selectedIndex < 0 || _selectedIndex >= _cardVisuals.Count) return;
+        double viewportH = CardsScrollViewer.ActualHeight > 0 ? CardsScrollViewer.ActualHeight : CardsScrollViewer.Height;
+        if (double.IsNaN(viewportH) || viewportH <= 0) return;
 
-        double itemLeft = _selectedIndex * CardStride;
-        double itemRight = itemLeft + CardWidth;
-        double offset = CardsScrollViewer.HorizontalOffset;
+        var cv = _cardVisuals[_selectedIndex];
+        double itemTop = cv.Y;
+        double itemBottom = itemTop + _cardHeight;
+        double offset = CardsScrollViewer.VerticalOffset;
 
-        if (itemLeft < offset)
+        if (itemTop < offset)
         {
-            CardsScrollViewer.ScrollToHorizontalOffset(itemLeft);
+            CardsScrollViewer.ScrollToVerticalOffset(itemTop);
         }
-        else if (itemRight > offset + viewportW)
+        else if (itemBottom > offset + viewportH)
         {
-            CardsScrollViewer.ScrollToHorizontalOffset(itemRight - viewportW);
+            CardsScrollViewer.ScrollToVerticalOffset(itemBottom - viewportH);
         }
     }
 
-    private double ComputeTargetPanelWidth(int cardCount, bool searchMode)
+    private void InitializeSessionCardMetrics(int cardCount)
     {
-        var mon = _controller.Monitors.ResolveTargetMonitor();
-        int maxCardsCap = mon.DipWidth >= 1700 ? 5 : 4;
-        int maxCardsFit = Math.Min(maxCardsCap, Math.Max(1, (int)((mon.DipWidth - 100) / CardStride)));
-        int visibleCount = Math.Clamp(Math.Max(1, cardCount), 1, maxCardsFit);
+        var mon = _sessionMonitor ?? _controller.Monitors.ResolveTargetMonitor();
+        int maxColsCap = mon.DipWidth >= 1400 ? 5 : (mon.DipWidth >= 1100 ? 4 : 3);
+        int maxColsByScreen = Math.Max(1, (int)((mon.DipWidth - 104 - HorizontalChrome + CardGap) / (216.0 + CardGap)));
+        int maxCols = Math.Min(maxColsCap, maxColsByScreen);
 
-        double stripWidth = visibleCount * CardWidth + (visibleCount - 1) * CardGap;
-        double minContentWidth = searchMode ? 408.0 : 580.0;
-        return Math.Max(minContentWidth, stripWidth) + HorizontalChrome;
+        int safeCount = Math.Max(1, cardCount);
+        int rows = (safeCount + maxCols - 1) / maxCols;
+        int cols = (safeCount + rows - 1) / rows;
+        _sessionMaxCols = cols;
+
+        double preferredCardW = rows switch
+        {
+            1 when cols <= 4 => 276.0,
+            1 => 256.0,
+            2 when cols <= 3 => 264.0,
+            2 when cols == 4 => 250.0,
+            2 => 238.0,
+            _ => 228.0,
+        };
+
+        double maxCardWByScreen = Math.Floor((mon.DipWidth - 104 - HorizontalChrome - (cols - 1) * CardGap) / cols);
+        _cardWidth = Math.Clamp(Math.Min(preferredCardW, maxCardWByScreen), MinCardWidth, DefaultCardWidth);
+        _previewWidth = _cardWidth - CardChromeX;
+        _previewHeight = Math.Round(_previewWidth * PreviewAspect);
+        _cardHeight = _previewHeight + CardChromeY;
+
+        int visibleRows = Math.Clamp(rows, 1, 3);
+        double maxCardHByScreen = Math.Floor((mon.DipHeight - 108 - VerticalChrome - (visibleRows - 1) * RowGap) / visibleRows);
+        if (_cardHeight > maxCardHByScreen && maxCardHByScreen >= 152.0)
+        {
+            _previewHeight = Math.Floor(maxCardHByScreen - CardChromeY);
+            _previewWidth = Math.Round(_previewHeight / PreviewAspect);
+            _cardWidth = Math.Clamp(_previewWidth + CardChromeX, MinCardWidth, _cardWidth);
+            _previewWidth = _cardWidth - CardChromeX;
+            _cardHeight = _previewHeight + CardChromeY;
+        }
+
+        SelectionRing.Width = _cardWidth;
+        SelectionRing.Height = _cardHeight;
+        EmptyStateText.Margin = new Thickness(0, 0, 0, Math.Round(FooterBottomOffset + _cardHeight / 2.0 - 9.0));
     }
 
-    private void AnimatePanelWidthTo(double targetWidth)
+    private (int Cols, int Rows, int VisibleRows, double PanelWidth, double PanelHeight) ComputeGridDimensions(int cardCount, bool searchMode)
     {
-        double clampedTarget = Math.Clamp(targetWidth, 440.0, _sessionMaxPanelWidthDip);
+        var mon = _sessionMonitor ?? _controller.Monitors.ResolveTargetMonitor();
+        int safeCount = Math.Max(1, cardCount);
+        int maxCols = Math.Max(1, _sessionMaxCols);
+        int rows = (safeCount + maxCols - 1) / maxCols;
+        int cols = (safeCount + rows - 1) / rows;
+        int maxVisibleRows = Math.Clamp((int)((mon.DipHeight - 96 - VerticalChrome + RowGap) / RowStride), 1, 3);
+        int visibleRows = Math.Clamp(rows, 1, maxVisibleRows);
+
+        double gridW = cols * _cardWidth + (cols - 1) * CardGap;
+        double gridH = visibleRows * _cardHeight + (visibleRows - 1) * RowGap;
+        double minContentWidth = searchMode ? 396.0 : 540.0;
+        double panelW = Math.Max(minContentWidth, gridW) + HorizontalChrome;
+        double panelH = gridH + VerticalChrome;
+        return (cols, rows, visibleRows, panelW, panelH);
+    }
+
+    private void AnimatePanelSizeTo(double targetWidth, double targetHeight)
+    {
+        double minPanelH = _cardHeight + VerticalChrome;
+        double clampedW = Math.Clamp(targetWidth, 420.0, _sessionMaxPanelWidthDip);
+        double clampedH = Math.Clamp(targetHeight, minPanelH, _sessionMaxPanelHeightDip);
+        double startW = _panelWidthDip;
+        double startH = _panelHeightDip;
+
         SpringMotion.Animate(
             this,
             "panel-w",
-            _panelWidthDip,
-            clampedTarget,
+            startW,
+            clampedW,
             SpringPreset.Snappy with { Precision = 0.25 },
-            ApplyPanelWidthFrame,
+            w => ApplyPanelSizeFrame(w, _panelHeightDip),
             () =>
             {
                 if (_isOpen)
                 {
-                    ApplyPanelWidthFrame(clampedTarget);
+                    ApplyPanelSizeFrame(clampedW, _panelHeightDip);
+                }
+            });
+
+        SpringMotion.Animate(
+            this,
+            "panel-h",
+            startH,
+            clampedH,
+            SpringPreset.Snappy with { Precision = 0.25 },
+            h => ApplyPanelSizeFrame(_panelWidthDip, h),
+            () =>
+            {
+                if (_isOpen)
+                {
+                    ApplyPanelSizeFrame(_panelWidthDip, clampedH);
                 }
             });
     }
 
-    private void ApplyPanelWidthFrame(double rawW)
+    private void ApplyPanelSizeFrame(double rawW, double rawH)
     {
         if (!_isOpen) return;
 
-        var mon = _controller.Monitors.ResolveTargetMonitor();
+        var mon = _sessionMonitor ?? _controller.Monitors.ResolveTargetMonitor();
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
+        double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
 
-        double clampedW = Math.Clamp(rawW, 440.0, _sessionMaxPanelWidthDip);
+        double minPanelH = _cardHeight + VerticalChrome;
+        double clampedW = Math.Clamp(rawW, 420.0, _sessionMaxPanelWidthDip);
+        double clampedH = Math.Clamp(rawH, minPanelH, _sessionMaxPanelHeightDip);
+
         double insetX = Math.Round(((_sessionMaxPanelWidthDip - clampedW) / 2.0) * sx) / sx;
-        double visualW = Math.Max(440.0, _sessionMaxPanelWidthDip - insetX * 2.0);
+        double insetY = Math.Round((_sessionMaxPanelHeightDip - clampedH) * sy) / sy;
+        double visualW = Math.Max(420.0, _sessionMaxPanelWidthDip - insetX * 2.0);
+        double visualH = Math.Max(minPanelH, _sessionMaxPanelHeightDip - insetY);
         _panelWidthDip = visualW;
+        _panelHeightDip = visualH;
 
         OuterRimBorder.Width = visualW;
+        OuterRimBorder.Height = visualH;
         OuterHaloBorder.Width = visualW + 2.0;
-        FooterGrid.Width = Math.Max(380.0, visualW - 36.0);
+        OuterHaloBorder.Height = visualH + 2.0;
+        FooterGrid.Width = Math.Max(380.0, visualW - 28.0);
 
         double clipW = Math.Max(0.0, visualW - HorizontalChrome);
-        var clip = new RectangleGeometry(new Rect(insetX, 0, clipW, CardHeight));
+        double clipH = Math.Max(0.0, visualH - VerticalChrome);
+        var clip = new RectangleGeometry(new Rect(insetX, insetY, clipW, clipH));
         clip.Freeze();
         CardsScrollViewer.Clip = clip;
 
@@ -1164,30 +1372,51 @@ public partial class AltTabWindow : Window
 
     private void UpdateLayoutAndPosition(int cardCount)
     {
-        var mon = _controller.Monitors.ResolveTargetMonitor();
-        _sessionMaxPanelWidthDip = ComputeTargetPanelWidth(cardCount, searchMode: false);
-        _panelWidthDip = _sessionMaxPanelWidthDip;
-        _panelHeightDip = CardHeight + VerticalChrome;
+        var mon = _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
+        _sessionMonitor = mon;
+        InitializeSessionCardMetrics(cardCount);
+        var (cols, rows, _, panelW, panelH) = ComputeGridDimensions(cardCount, searchMode: false);
+        _columnsPerRow = cols;
+        _rowCount = rows;
+        _sessionMaxPanelWidthDip = panelW;
+        _sessionMaxPanelHeightDip = panelH;
+        _panelWidthDip = panelW;
+        _panelHeightDip = panelH;
 
-        double totalStripWidth = Math.Max(0, cardCount * CardWidth + Math.Max(0, cardCount - 1) * CardGap);
-        CardsStage.Width = totalStripWidth;
+        double viewportW = Math.Max(0, _sessionMaxPanelWidthDip - HorizontalChrome);
+        double viewportH = Math.Max(0, _sessionMaxPanelHeightDip - VerticalChrome);
+        double totalGridW = cols * _cardWidth + Math.Max(0, cols - 1) * CardGap;
+        double totalGridH = rows * _cardHeight + Math.Max(0, rows - 1) * RowGap;
+
+        CardsStage.Width = totalGridW;
+        CardsStage.Height = totalGridH;
+        CardsPanel.Width = totalGridW;
+        CardsPanel.Height = totalGridH;
         AltTabFrame.Width = _sessionMaxPanelWidthDip;
-        CardsScrollViewer.Width = _sessionMaxPanelWidthDip - HorizontalChrome;
+        AltTabFrame.Height = _sessionMaxPanelHeightDip;
+        CardsScrollViewer.Width = viewportW;
+        CardsScrollViewer.Height = viewportH;
         OuterRimBorder.Width = _sessionMaxPanelWidthDip;
+        OuterRimBorder.Height = _sessionMaxPanelHeightDip;
         OuterHaloBorder.Width = _sessionMaxPanelWidthDip + 2.0;
-        FooterGrid.Width = Math.Max(380.0, _sessionMaxPanelWidthDip - 36.0);
-        var fullClip = new RectangleGeometry(new Rect(0, 0, Math.Max(0, _sessionMaxPanelWidthDip - HorizontalChrome), CardHeight));
+        OuterHaloBorder.Height = _sessionMaxPanelHeightDip + 2.0;
+        FooterGrid.Width = Math.Max(380.0, _sessionMaxPanelWidthDip - 28.0);
+        var fullClip = new RectangleGeometry(new Rect(0, 0, viewportW, viewportH));
         fullClip.Freeze();
         CardsScrollViewer.Clip = fullClip;
 
         Width = _sessionMaxPanelWidthDip + OuterPadX;
-        Height = _panelHeightDip + OuterPadY;
+        Height = _sessionMaxPanelHeightDip + OuterPadY;
 
         double targetLeft = mon.DipLeft + (mon.DipWidth - Width) / 2.0;
-        double centerY = mon.DipTop + (mon.DipHeight - Height) / 2.0;
-        double targetTop = _controller.PinnedStore.Settings.InvertedLayout
-            ? centerY
-            : Math.Min(centerY + 48.0, mon.DipBottom - 96.0 - Height);
+        // Bottom-anchored upward growth: 1 row sits in the exact familiar lower-center spot,
+        // and extra rows grow upward like Windows 11 Alt+Tab.
+        double singleRowHeight = _cardHeight + VerticalChrome + OuterPadY;
+        double singleRowCenterY = mon.DipTop + (mon.DipHeight - singleRowHeight) / 2.0;
+        double bottomAnchorY = _controller.PinnedStore.Settings.InvertedLayout
+            ? singleRowCenterY + singleRowHeight
+            : Math.Min(singleRowCenterY + 48.0 + singleRowHeight, mon.DipBottom - 96.0);
+        double targetTop = Math.Max(mon.DipTop + 24.0, bottomAnchorY - Height);
 
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
@@ -1213,13 +1442,16 @@ public partial class AltTabWindow : Window
         }
 
         _selectedIndex = Math.Clamp(_selectedIndex, 0, Math.Max(0, _filteredItems.Count - 1));
-        CardsStage.Width = Math.Max(0, _filteredItems.Count * CardWidth + Math.Max(0, _filteredItems.Count - 1) * CardGap);
+        var (cols, rows, _, targetW, targetH) = ComputeGridDimensions(Math.Max(1, _filteredItems.Count), _searchMode);
+        _columnsPerRow = cols;
+        _rowCount = rows;
+
         RebuildCards(snapSelection: false);
         SetSelectedIndex(_selectedIndex, animate: true);
         InvalidateMeasure();
         UpdateLayout();
         PositionThumbHostBehindSelf();
-        AnimatePanelWidthTo(ComputeTargetPanelWidth(Math.Max(1, _filteredItems.Count), _searchMode));
+        AnimatePanelSizeTo(targetW, targetH);
         Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
         {
             if (!_isOpen) return;
@@ -1259,7 +1491,8 @@ public partial class AltTabWindow : Window
             {
                 HintsPanel.Opacity = Math.Clamp(v, 0.0, 1.0);
             });
-            AnimatePanelWidthTo(ComputeTargetPanelWidth(Math.Max(1, _filteredItems.Count), searchMode: true));
+            var (_, _, _, enterW, enterH) = ComputeGridDimensions(Math.Max(1, _filteredItems.Count), searchMode: true);
+            AnimatePanelSizeTo(enterW, enterH);
         }
         else
         {
@@ -1293,7 +1526,8 @@ public partial class AltTabWindow : Window
             {
                 HintsPanel.Opacity = Math.Clamp(v, 0.0, 1.0);
             });
-            AnimatePanelWidthTo(ComputeTargetPanelWidth(Math.Max(1, _filteredItems.Count), searchMode: false));
+            var (_, _, _, exitW, exitH) = ComputeGridDimensions(Math.Max(1, _filteredItems.Count), searchMode: false);
+            AnimatePanelSizeTo(exitW, exitH);
         }
         else
         {
@@ -1339,18 +1573,20 @@ public partial class AltTabWindow : Window
         int keptIdx = prevHwnd != IntPtr.Zero ? _filteredItems.FindIndex(i => i.Hwnd == prevHwnd) : -1;
         _selectedIndex = keptIdx >= 0 ? keptIdx : 0;
 
-        CardsStage.Width = Math.Max(0, _filteredItems.Count * CardWidth + Math.Max(0, _filteredItems.Count - 1) * CardGap);
+        var (cols, rows, _, targetW, targetH) = ComputeGridDimensions(Math.Max(1, _filteredItems.Count), _searchMode);
+        _columnsPerRow = cols;
+        _rowCount = rows;
 
         RebuildCards(snapSelection: false);
         SetSelectedIndex(_selectedIndex, animate: true);
 
         InvalidateMeasure();
         UpdateLayout();
-        CardsScrollViewer.ScrollToHorizontalOffset(0);
+        CardsScrollViewer.ScrollToVerticalOffset(0);
         PositionThumbHostBehindSelf();
 
-        // Fluid symmetric shrink/expand from both left and right edges!
-        AnimatePanelWidthTo(ComputeTargetPanelWidth(Math.Max(1, _filteredItems.Count), _searchMode));
+        // Fluid symmetric horizontal shrink/expand and bottom-anchored vertical resize!
+        AnimatePanelSizeTo(targetW, targetH);
 
         if (_filteredItems.Count == 0)
         {
@@ -1427,7 +1663,7 @@ public partial class AltTabWindow : Window
 
     private void CardsScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
     {
-        if (_isOpen && Math.Abs(e.HorizontalChange) > 0.01)
+        if (_isOpen && (Math.Abs(e.VerticalChange) > 0.01 || Math.Abs(e.HorizontalChange) > 0.01))
         {
             SyncThumbnailsAndCutouts(opacity: 255);
         }
@@ -1524,6 +1760,20 @@ public partial class AltTabWindow : Window
         {
             e.Handled = true;
             StepSelection(1);
+            return;
+        }
+
+        if (e.Key == Key.Up && (!_searchMode || string.IsNullOrEmpty(SearchBox.Text)))
+        {
+            e.Handled = true;
+            StepRow(-1);
+            return;
+        }
+
+        if (e.Key == Key.Down && (!_searchMode || string.IsNullOrEmpty(SearchBox.Text)))
+        {
+            e.Handled = true;
+            StepRow(1);
             return;
         }
 

@@ -599,16 +599,12 @@ public partial class SettingsWindow
             Content = listPanel,
         };
 
-        var menuSurface = new Border
+        var menuBg = new SolidColorBrush(_isDark ? Color.FromArgb(248, 42, 44, 51) : Color.FromArgb(252, 255, 255, 255));
+        var menuShadow = new Border
         {
-            MinWidth = 216,
-            MaxWidth = 280,
             CornerRadius = new CornerRadius(8),
-            FlowDirection = FlowDirection,
-            Background = new SolidColorBrush(_isDark ? Color.FromArgb(248, 42, 44, 51) : Color.FromArgb(252, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(_isDark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0)),
-            Margin = new Thickness(0, 0, 12, 12),
+            Background = menuBg,
+            IsHitTestVisible = false,
             Effect = new DropShadowEffect
             {
                 BlurRadius = 18,
@@ -617,9 +613,28 @@ public partial class SettingsWindow
                 Opacity = _isDark ? 0.42 : 0.16,
                 Color = Colors.Black,
             },
+        };
+
+        var menuSurface = new Border
+        {
+            MinWidth = 216,
+            MaxWidth = 280,
+            CornerRadius = new CornerRadius(8),
+            Background = menuBg,
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(_isDark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0)),
             Child = scroll,
         };
-        popup.Child = menuSurface;
+        RenderOptions.SetClearTypeHint(menuSurface, ClearTypeHint.Enabled);
+
+        var menuWrapper = new Grid
+        {
+            FlowDirection = FlowDirection,
+            Margin = new Thickness(0, 0, 12, 12),
+        };
+        menuWrapper.Children.Add(menuShadow);
+        menuWrapper.Children.Add(menuSurface);
+        popup.Child = menuWrapper;
 
         triggerBtn.Click += (_, _) => popup.IsOpen = !popup.IsOpen;
         return triggerBtn;

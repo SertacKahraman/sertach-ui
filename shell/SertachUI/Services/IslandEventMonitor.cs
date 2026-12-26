@@ -33,6 +33,7 @@ internal enum IslandHudKind
     ClipboardFiles,
     CapsLock,
     DownloadComplete,
+    UpdateAvailable,
 }
 
 internal sealed record IslandHudNotification(
@@ -90,7 +91,10 @@ internal sealed class IslandEventMonitor : IDisposable
     private string _lastNetSsid = string.Empty;
 
     public event Action<IslandHudNotification>? HudRequested;
+    public Func<string, Task<int?>>? BluetoothBatteryLookup { get; set; }
+    public event Action? ClipboardChanged;
     public Func<string, bool>? ClipboardTextInterceptor { get; set; }
+    public Func<bool>? ShouldSuppressClipboardHud { get; set; }
 
     public IslandEventMonitor(
         Dispatcher dispatcher,
@@ -169,7 +173,9 @@ internal sealed class IslandEventMonitor : IDisposable
         bool masterOn = _settings.IslandHudEnabled;
 
         // Clipboard listener
-        bool wantClipboard = masterOn && _settings.IslandHudClipboard;
+        bool wantClipboard = (masterOn && _settings.IslandHudClipboard)
+            || _settings.ClipboardHistoryEnabled
+            || _settings.IslandLiveScreenshots;
         if (wantClipboard && !_clipboardRegistered && _msgHwnd != IntPtr.Zero)
         {
             _clipboardRegistered = Win32Native.AddClipboardFormatListener(_msgHwnd);
@@ -284,12 +290,47 @@ internal sealed class IslandEventMonitor : IDisposable
 
             if (!_settings.IslandHudEnabled || !_settings.IslandHudPowerDevices) return;
 
+            if (isHeadsetOrBt && BluetoothBatteryLookup != null)
+            {
+                string capturedName = name;
+                _ = DispatcherLookupAudioBatteryAsync(capturedName);
+                return;
+            }
+
             HudRequested?.Invoke(new IslandHudNotification(
                 Kind: IslandHudKind.AudioDevice,
                 Title: isHeadsetOrBt ? Loc.T("hud.audioConnected") : Loc.T("hud.audioSwitched"),
                 Subtitle: name,
                 Flag: isHeadsetOrBt,
                 DurationMs: 2600));
+        }));
+    }
+
+    private async Task DispatcherLookupAudioBatteryAsync(string name)
+    {
+        int? batteryPct = null;
+        var lookup = BluetoothBatteryLookup;
+        if (lookup != null)
+        {
+            try
+            {
+                Task<int?> task = lookup(name);
+                Task finished = await Task.WhenAny(task, Task.Delay(450)).ConfigureAwait(false);
+                if (finished == task) batteryPct = await task.ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+        {
+            if (_disposed || !_settings.IslandHudEnabled || !_settings.IslandHudPowerDevices) return;
+            HudRequested?.Invoke(new IslandHudNotification(
+                Kind: IslandHudKind.AudioDevice,
+                Title: Loc.T("hud.audioConnected"),
+                Subtitle: name,
+                Percent: batteryPct is > 0 and <= 100 ? batteryPct : null,
+                Flag: true,
+                DurationMs: 2900));
         }));
     }
 
@@ -324,14 +365,20 @@ internal sealed class IslandEventMonitor : IDisposable
 
             eventSource = ((dynamic)svc).ExecNotificationQuery("SELECT * FROM WmiMonitorBrightnessEvent");
 
+            int consecutiveErrors = 0;
             while (!_stopBrightnessThread && !_disposed)
             {
+                object? evt = null;
+                object? props = null;
+                object? prop = null;
                 try
                 {
                     // Blocks in kernel wait with 0% CPU until brightness changes or 1200ms timeout for clean shutdown
-                    dynamic evt = ((dynamic)eventSource).NextEvent(1200);
-                    int nextLevel = Math.Clamp(Convert.ToInt32(evt.Properties_.Item("Brightness").Value), 0, 100);
-                    if (Marshal.IsComObject(evt)) Marshal.ReleaseComObject(evt);
+                    evt = ((dynamic)eventSource).NextEvent(1200);
+                    props = ((dynamic)evt).Properties_;
+                    prop = ((dynamic)props).Item("Brightness");
+                    int nextLevel = Math.Clamp(Convert.ToInt32(((dynamic)prop).Value), 0, 100);
+                    consecutiveErrors = 0;
 
                     if (nextLevel != _lastBrightness)
                     {
@@ -350,11 +397,22 @@ internal sealed class IslandEventMonitor : IDisposable
                 catch (COMException comEx) when ((uint)comEx.HResult == 0x80043001)
                 {
                     // wbemErrTimedout — normal idle wakeup to check cancellation flag
+                    consecutiveErrors = 0;
                 }
                 catch
                 {
-                    // Transient WMI error; sleep briefly before retry
+                    if (++consecutiveErrors >= 5)
+                    {
+                        ShellLogger.Info("IslandEventMonitor brightness WMI watcher stopped after 5 consecutive errors.");
+                        break;
+                    }
                     Thread.Sleep(1000);
+                }
+                finally
+                {
+                    if (prop != null && Marshal.IsComObject(prop)) Marshal.ReleaseComObject(prop);
+                    if (props != null && Marshal.IsComObject(props)) Marshal.ReleaseComObject(props);
+                    if (evt != null && Marshal.IsComObject(evt)) Marshal.ReleaseComObject(evt);
                 }
             }
         }
@@ -536,8 +594,12 @@ internal sealed class IslandEventMonitor : IDisposable
     private void ProcessClipboardUpdate()
     {
         if (_disposed) return;
+
+        ClipboardChanged?.Invoke();
+
         if ((DateTime.UtcNow - _startedUtc).TotalMilliseconds < 2500) return;
         if (!_settings.IslandHudEnabled || !_settings.IslandHudClipboard) return;
+        if (ShouldSuppressClipboardHud?.Invoke() == true) return;
 
         try
         {

@@ -50,13 +50,16 @@ public partial class StartMenuWindow : Window
     private static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
     private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
-    private static readonly SpringPreset FluidEnter = new(275, 32.0, 0.08);
-    private static readonly SpringPreset FluidOpacity = new(420, 41.0, 0.008);
-    private static readonly SpringPreset FluidCompanion = new(235, 29.8, 0.08);
-    private static readonly SpringPreset FluidDismiss = new(460, 43.0, 0.08);
+    private static readonly SpringPreset FluidEnter = SpringPreset.SmoothPanelOpen;
+    private static readonly SpringPreset FluidOpacity = SpringPreset.SmoothFadeIn;
+    private static readonly SpringPreset FluidCompanion = SpringPreset.SmoothPanelOpen;
+    private static readonly SpringPreset FluidDismiss = SpringPreset.SmoothPanelRetreat;
 
+    private static readonly object AccountPicLock = new();
     private static bool _accountPictureLoaded;
     private static BitmapImage? _accountPicture;
+    private static readonly object PhoneCacheLock = new();
+    private static PhoneCompanionSnapshot? _cachedPhoneSnapshot;
 
     private sealed class ThemePalette
     {
@@ -186,9 +189,33 @@ public partial class StartMenuWindow : Window
     private sealed record PhoneRecentItem(ImageSource? Icon, string Title, string Subtitle, string Tooltip, string Url, PhoneRecentPreview? Preview);
     private sealed record PhoneCompanionAction(string Title, string Url, string Category, string Glyph);
 
-    private DateTime _phoneJsonMtimeUtc = DateTime.MinValue;
-    private bool _phoneJsonLoaded;
-    private bool _phoneLoadedDark;
+    private sealed class PhoneCompanionSnapshot
+    {
+        public DateTime MtimeUtc { get; init; }
+        public bool IsDark { get; init; }
+        public bool IsOnboarding { get; set; } = true;
+        public string AndroidUrl { get; set; } = "ms-phone:fre?reason=StartMenuStub&devicetype=Android";
+        public string IosUrl { get; set; } = "ms-phone:fre?reason=StartMenuStub&devicetype=iOS";
+        public string DeviceName { get; set; } = string.Empty;
+        public string MockupUrl { get; set; } = "ms-phone:";
+        public string MockupTooltip { get; set; } = string.Empty;
+        public string OpenAppUrl { get; set; } = "ms-phone:";
+        public string BatteryText { get; set; } = string.Empty;
+        public string BatteryTooltip { get; set; } = string.Empty;
+        public string RecentHeading { get; set; } = string.Empty;
+        public BitmapImage? HeroImage { get; set; }
+        public List<ImageSource> MockupLayers { get; } = new();
+        public List<PhoneStatusIcon> StatusIcons { get; } = new();
+        public List<PhoneFeatureItem> Features { get; } = new();
+        public List<PhoneRecentItem> RecentItems { get; } = new();
+        public List<PhoneCompanionAction> PrimaryActions { get; } = new();
+        public List<PhoneCompanionAction> SettingsActions { get; } = new();
+    }
+
+    private PhoneCompanionSnapshot? _appliedPhoneSnapshot;
+    private int _phoneRefreshSeq;
+    private bool _hasRenderedOnce;
+    private int _openSeq;
     private bool _phoneIsOnboarding = true;
     private string _phoneAndroidUrl = "ms-phone:fre?reason=StartMenuStub&devicetype=Android";
     private string _phoneIosUrl = "ms-phone:fre?reason=StartMenuStub&devicetype=iOS";
@@ -335,6 +362,8 @@ public partial class StartMenuWindow : Window
     public void ForceHideImmediate()
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
+        _phoneRefreshSeq++;
         _isOpen = false;
         _isClosing = false;
         _openingGuard = false;
@@ -357,6 +386,7 @@ public partial class StartMenuWindow : Window
         _isOpen = true;
         _isClosing = false;
         _openingGuard = true;
+        int openSeq = ++_openSeq;
         _openedUtc = DateTime.UtcNow;
         _closedByDeactivateUtc = DateTime.MinValue;
         _mode = StartMode.Home;
@@ -391,7 +421,7 @@ public partial class StartMenuWindow : Window
             ClearSearchBtn.Visibility = Visibility.Collapsed;
 
             HomeLayer.Visibility = Visibility.Visible;
-            HomeLayer.Opacity = 1.0;
+            HomeLayer.Opacity = fromLauncherHandoff ? 1.0 : 0.0;
             HomeTranslate.X = 0;
             HomeTranslate.Y = 0;
             AllAppsLayer.Visibility = Visibility.Collapsed;
@@ -406,9 +436,9 @@ public partial class StartMenuWindow : Window
             PositionAnchoredToDock();
 
             enterY = fromLauncherHandoff
-                ? (_inverted ? 20.0 : -20.0)
-                : (_inverted ? -32.0 : 32.0);
-            startScale = fromLauncherHandoff ? 0.975 : 0.945;
+                ? (_inverted ? 16.0 : -16.0)
+                : (_inverted ? -22.0 : 22.0);
+            startScale = fromLauncherHandoff ? 0.965 : 0.935;
 
             StartFrame.RenderTransformOrigin = _inverted ? new Point(0.5, 0.0) : new Point(0.5, 1.0);
             StartFrame.Opacity = 0;
@@ -421,10 +451,10 @@ public partial class StartMenuWindow : Window
             {
                 PhoneCompanionFrame.RenderTransformOrigin = _inverted ? new Point(0.0, 0.0) : new Point(0.0, 1.0);
                 PhoneCompanionFrame.Opacity = 0;
-                PhoneTranslate.X = -16.0;
-                PhoneTranslate.Y = fromLauncherHandoff ? enterY : (_inverted ? -24.0 : 24.0);
-                PhoneScale.ScaleX = 0.95;
-                PhoneScale.ScaleY = 0.95;
+                PhoneTranslate.X = -14.0;
+                PhoneTranslate.Y = fromLauncherHandoff ? enterY : (_inverted ? -18.0 : 18.0);
+                PhoneScale.ScaleX = 0.94;
+                PhoneScale.ScaleY = 0.94;
             }
 
             if (!IsVisible) Show();
@@ -440,37 +470,65 @@ public partial class StartMenuWindow : Window
             _openingGuard = false;
         }
 
-        SpringMotion.AnimateFrom(this, "start-op", 0.0, 1.0, FluidOpacity, v =>
+        void StartEntranceSprings()
         {
-            StartFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
-        });
-        SpringMotion.AnimateFrom(this, "start-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "start-sc", startScale, 1.0, FluidEnter with { Precision = 0.002 }, v =>
-        {
-            FrameScale.ScaleX = v;
-            FrameScale.ScaleY = v;
-        });
+            SpringMotion.AnimateFrom(this, "start-op", 0.0, 1.0, FluidOpacity, v =>
+            {
+                StartFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
+            });
+            SpringMotion.AnimateFrom(this, "start-y", enterY, 0.0, FluidEnter, v => FrameTranslate.Y = v);
+            SpringMotion.AnimateFrom(this, "start-sc", startScale, 1.0, FluidEnter with { Precision = 0.0015 }, v =>
+            {
+                FrameScale.ScaleX = v;
+                FrameScale.ScaleY = v;
+            });
 
-        if (_controller.PinnedStore.Settings.ShowPhoneCompanion)
+            if (!fromLauncherHandoff)
+            {
+                SpringMotion.AnimateFrom(this, "sh-op", 0.0, 1.0, FluidOpacity, v =>
+                {
+                    HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0);
+                }, delaySeconds: 0.035);
+            }
+
+            if (_controller.PinnedStore.Settings.ShowPhoneCompanion)
+            {
+                double pEnterY = fromLauncherHandoff ? enterY : (_inverted ? -18.0 : 18.0);
+                SpringMotion.AnimateFrom(this, "phone-op", 0.0, 1.0, FluidOpacity, v =>
+                {
+                    PhoneCompanionFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
+                }, delaySeconds: 0.045);
+                SpringMotion.AnimateFrom(this, "phone-x", -14.0, 0.0, FluidCompanion, v => PhoneTranslate.X = v, delaySeconds: 0.045);
+                SpringMotion.AnimateFrom(this, "phone-y", pEnterY, 0.0, FluidCompanion, v => PhoneTranslate.Y = v, delaySeconds: 0.045);
+                SpringMotion.AnimateFrom(this, "phone-sc", 0.94, 1.0, FluidCompanion with { Precision = 0.0015 }, v =>
+                {
+                    PhoneScale.ScaleX = v;
+                    PhoneScale.ScaleY = v;
+                }, delaySeconds: 0.045);
+            }
+        }
+
+        if (!_hasRenderedOnce)
         {
-            double pEnterY = fromLauncherHandoff ? enterY : (_inverted ? -24.0 : 24.0);
-            SpringMotion.AnimateFrom(this, "phone-op", 0.0, 1.0, FluidOpacity, v =>
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
             {
-                PhoneCompanionFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
-            });
-            SpringMotion.AnimateFrom(this, "phone-x", -16.0, 0.0, FluidCompanion, v => PhoneTranslate.X = v);
-            SpringMotion.AnimateFrom(this, "phone-y", pEnterY, 0.0, FluidCompanion, v => PhoneTranslate.Y = v);
-            SpringMotion.AnimateFrom(this, "phone-sc", 0.95, 1.0, FluidCompanion with { Precision = 0.002 }, v =>
-            {
-                PhoneScale.ScaleX = v;
-                PhoneScale.ScaleY = v;
-            });
+                if (!_isOpen || _isClosing || _openSeq != openSeq) return;
+                _hasRenderedOnce = true;
+                StartEntranceSprings();
+            }));
+        }
+        else
+        {
+            StartEntranceSprings();
         }
     }
 
     internal void DismissForHandoff()
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
+        _phoneRefreshSeq++;
         if (!IsVisible) return;
         _isOpen = false;
         _isClosing = true;
@@ -506,20 +564,31 @@ public partial class StartMenuWindow : Window
     private void CloseAnimated(bool fromDeactivate = false)
     {
         _deferredDeactivateTimer.Stop();
+        _openSeq++;
+        _phoneRefreshSeq++;
         if (!_isOpen || _isClosing) return;
         _isOpen = false;
         _isClosing = true;
         _closedByDeactivateUtc = fromDeactivate ? DateTime.UtcNow : DateTime.MinValue;
         ClosePopovers();
-        SpringMotion.CancelByOwner(this);
+
+        // Preserve live frame/phone velocities when interrupted mid-open; cancel only sub-layer tracks
+        SpringMotion.Cancel(this, "sh-op");
+        SpringMotion.Cancel(this, "sh-tx");
+        SpringMotion.Cancel(this, "sa-op");
+        SpringMotion.Cancel(this, "sa-tx");
+        SpringMotion.Cancel(this, "sm-op");
+        SpringMotion.Cancel(this, "sm-tx");
+        SpringMotion.Cancel(this, "ss-op");
+        SpringMotion.Cancel(this, "ss-ty");
 
         bool phoneVis = PhoneCompanionFrame.Visibility == Visibility.Visible;
         double startOp = StartFrame.Opacity;
         double startY = FrameTranslate.Y;
         double startSc = FrameScale.ScaleX;
-        double endY = _inverted ? -18.0 : 18.0;
+        double endY = _inverted ? -14.0 : 14.0;
 
-        SpringMotion.AnimateFrom(this, "start-op", startOp, 0.0, FluidDismiss with { Precision = 0.01 }, v =>
+        SpringMotion.Animate(this, "start-op", startOp, 0.0, SpringPreset.SmoothFadeOut, v =>
         {
             StartFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
         }, () =>
@@ -527,9 +596,17 @@ public partial class StartMenuWindow : Window
             _isClosing = false;
             if (fromDeactivate) _closedByDeactivateUtc = DateTime.UtcNow;
             Hide();
+            AllAppsPanel.Children.Clear();
+            MoreRecentPanel.Children.Clear();
+            SearchResultsPanel.Children.Clear();
+            _letterAnchors.Clear();
+            PhoneConnectedBody.Children.Clear();
+            PhoneConnectedHeaderHost.Children.Clear();
+            PhoneOnboardingPanel.Children.Clear();
+            _controller.ScheduleIdleMemoryTrim();
         });
-        SpringMotion.AnimateFrom(this, "start-y", startY, endY, FluidDismiss, v => FrameTranslate.Y = v);
-        SpringMotion.AnimateFrom(this, "start-sc", startSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
+        SpringMotion.Animate(this, "start-y", startY, endY, FluidDismiss, v => FrameTranslate.Y = v);
+        SpringMotion.Animate(this, "start-sc", startSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
         {
             FrameScale.ScaleX = v;
             FrameScale.ScaleY = v;
@@ -541,13 +618,13 @@ public partial class StartMenuWindow : Window
             double pStartX = PhoneTranslate.X;
             double pStartY = PhoneTranslate.Y;
             double pStartSc = PhoneScale.ScaleX;
-            SpringMotion.AnimateFrom(this, "phone-op", pStartOp, 0.0, FluidDismiss with { Precision = 0.01 }, v =>
+            SpringMotion.Animate(this, "phone-op", pStartOp, 0.0, SpringPreset.SmoothFadeOut, v =>
             {
                 PhoneCompanionFrame.Opacity = Math.Clamp(v, 0.0, 1.0);
             });
-            SpringMotion.AnimateFrom(this, "phone-x", pStartX, -10.0, FluidDismiss, v => PhoneTranslate.X = v);
-            SpringMotion.AnimateFrom(this, "phone-y", pStartY, endY, FluidDismiss, v => PhoneTranslate.Y = v);
-            SpringMotion.AnimateFrom(this, "phone-sc", pStartSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
+            SpringMotion.Animate(this, "phone-x", pStartX, -10.0, FluidDismiss, v => PhoneTranslate.X = v);
+            SpringMotion.Animate(this, "phone-y", pStartY, endY, FluidDismiss, v => PhoneTranslate.Y = v);
+            SpringMotion.Animate(this, "phone-sc", pStartSc, 0.96, FluidDismiss with { Precision = 0.002 }, v =>
             {
                 PhoneScale.ScaleX = v;
                 PhoneScale.ScaleY = v;
@@ -557,7 +634,7 @@ public partial class StartMenuWindow : Window
 
     private void PositionAnchoredToDock()
     {
-        var mon = _controller.Monitors.ResolveTargetMonitor();
+        var mon = _controller.Monitors.ResolvePopupMonitor(_controller.PinnedStore.Settings.PopupsFollowCursorMonitor);
         double sx = mon.DpiScaleX > 0 ? mon.DpiScaleX : 1.0;
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
 
@@ -644,13 +721,26 @@ public partial class StartMenuWindow : Window
         }
     }
 
+    public void RefreshTheme()
+    {
+        _isDark = ResolveDarkTheme();
+        ApplyThemeAndLabels();
+    }
+
     private void ApplyThemeAndLabels()
     {
         var p = Palette;
+        if (_controller.TryGetWallpaperAccent(_isDark, out var wpAcc))
+        {
+            _accentColor = wpAcc;
+        }
+        System.Windows.Media.Brush shellBg = _controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad)
+            ? wpGrad
+            : p.ShellBg;
 
-        ShellBorder.Background = p.ShellBg;
+        ShellBorder.Background = shellBg;
         ShellBorder.BorderBrush = p.ShellBorder;
-        PhoneShellBorder.Background = p.ShellBg;
+        PhoneShellBorder.Background = shellBg;
         PhoneShellBorder.BorderBrush = p.ShellBorder;
         PhoneFooterBorder.Background = p.FooterBg;
         PhoneFooterBorder.BorderBrush = p.Divider;
@@ -708,19 +798,24 @@ public partial class StartMenuWindow : Window
         UserInitialText.Text = string.IsNullOrEmpty(userName) ? "U" : userName[..1].ToUpperInvariant();
         UserAvatarFallback.Background = Freeze(_accentColor);
 
-        BitmapImage? avatar = LoadWindowsAccountPicture();
+        BitmapImage? avatar = TryGetCachedAccountPicture(out bool avatarReady);
         if (avatar != null)
         {
-            var imgBrush = new ImageBrush(avatar) { Stretch = Stretch.UniformToFill };
-            imgBrush.Freeze();
-            UserAvatarImageEllipse.Fill = imgBrush;
-            UserAvatarImageEllipse.Visibility = Visibility.Visible;
-            UserAvatarFallback.Visibility = Visibility.Collapsed;
+            ApplyAvatarImage(avatar);
         }
         else
         {
             UserAvatarImageEllipse.Visibility = Visibility.Collapsed;
             UserAvatarFallback.Visibility = Visibility.Visible;
+            if (!avatarReady)
+            {
+                _ = Task.Run(LoadWindowsAccountPicture).ContinueWith(t =>
+                {
+                    if (!t.IsCompletedSuccessfully || t.Result == null) return;
+                    var loaded = t.Result;
+                    Dispatcher.BeginInvoke(() => ApplyAvatarImage(loaded));
+                }, TaskScheduler.Default);
+            }
         }
 
         ProfilePopover.Background = p.PopoverBg;
@@ -1415,57 +1510,57 @@ public partial class StartMenuWindow : Window
         // Fade out previous layer
         if (prev == StartMode.Home)
         {
-            double dx = next is StartMode.AllApps or StartMode.MoreRecent ? -22 : 0;
-            SpringMotion.Animate(this, "sh-op", HomeLayer.Opacity, 0.0, SpringPreset.QuickExit with { Precision = 0.02 }, v => HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
+            double dx = next is StartMode.AllApps or StartMode.MoreRecent ? -18 : 0;
+            SpringMotion.Animate(this, "sh-op", HomeLayer.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
                 () => { if (_mode != StartMode.Home) HomeLayer.Visibility = Visibility.Collapsed; });
-            SpringMotion.Animate(this, "sh-tx", HomeTranslate.X, dx, SpringPreset.Snappy, v => HomeTranslate.X = v);
+            SpringMotion.Animate(this, "sh-tx", HomeTranslate.X, dx, SpringPreset.SmoothFollow, v => HomeTranslate.X = v);
         }
         else if (prev == StartMode.AllApps)
         {
-            SpringMotion.Animate(this, "sa-op", AllAppsLayer.Opacity, 0.0, SpringPreset.QuickExit with { Precision = 0.02 }, v => AllAppsLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
+            SpringMotion.Animate(this, "sa-op", AllAppsLayer.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => AllAppsLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
                 () => { if (_mode != StartMode.AllApps) AllAppsLayer.Visibility = Visibility.Collapsed; });
-            SpringMotion.Animate(this, "sa-tx", AllAppsTranslate.X, 24.0, SpringPreset.Snappy, v => AllAppsTranslate.X = v);
+            SpringMotion.Animate(this, "sa-tx", AllAppsTranslate.X, 18.0, SpringPreset.SmoothFollow, v => AllAppsTranslate.X = v);
         }
         else if (prev == StartMode.MoreRecent)
         {
-            SpringMotion.Animate(this, "sm-op", MoreRecentLayer.Opacity, 0.0, SpringPreset.QuickExit with { Precision = 0.02 }, v => MoreRecentLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
+            SpringMotion.Animate(this, "sm-op", MoreRecentLayer.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => MoreRecentLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
                 () => { if (_mode != StartMode.MoreRecent) MoreRecentLayer.Visibility = Visibility.Collapsed; });
-            SpringMotion.Animate(this, "sm-tx", MoreRecentTranslate.X, 24.0, SpringPreset.Snappy, v => MoreRecentTranslate.X = v);
+            SpringMotion.Animate(this, "sm-tx", MoreRecentTranslate.X, 18.0, SpringPreset.SmoothFollow, v => MoreRecentTranslate.X = v);
         }
         else if (prev == StartMode.Search)
         {
-            SpringMotion.Animate(this, "ss-op", SearchLayer.Opacity, 0.0, SpringPreset.QuickExit with { Precision = 0.02 }, v => SearchLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
+            SpringMotion.Animate(this, "ss-op", SearchLayer.Opacity, 0.0, SpringPreset.SmoothFadeOut, v => SearchLayer.Opacity = Math.Clamp(v, 0.0, 1.0),
                 () => { if (_mode != StartMode.Search) SearchLayer.Visibility = Visibility.Collapsed; });
         }
 
-        // Reveal next layer
+        // Reveal next layer (Smooth staggered content entrance: 30ms delay)
         if (next == StartMode.Home)
         {
             PopulateHome();
             HomeLayer.Visibility = Visibility.Visible;
-            SpringMotion.AnimateFrom(this, "sh-op", HomeLayer.Opacity, 1.0, SpringPreset.Snappy with { Precision = 0.01 }, v => HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0));
-            SpringMotion.AnimateFrom(this, "sh-tx", prev is StartMode.AllApps or StartMode.MoreRecent ? -18.0 : 0.0, 0.0, SpringPreset.Snappy, v => HomeTranslate.X = v);
+            SpringMotion.AnimateFrom(this, "sh-op", HomeLayer.Opacity, 1.0, SpringPreset.SmoothFadeIn, v => HomeLayer.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: 0.03);
+            SpringMotion.AnimateFrom(this, "sh-tx", prev is StartMode.AllApps or StartMode.MoreRecent ? -18.0 : 0.0, 0.0, SpringPreset.SmoothFollow, v => HomeTranslate.X = v, delaySeconds: 0.03);
         }
         else if (next == StartMode.AllApps)
         {
             PopulateAllApps();
             AllAppsLayer.Visibility = Visibility.Visible;
             AllAppsScroll.ScrollToTop();
-            SpringMotion.AnimateFrom(this, "sa-op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.01 }, v => AllAppsLayer.Opacity = Math.Clamp(v, 0.0, 1.0));
-            SpringMotion.AnimateFrom(this, "sa-tx", 24.0, 0.0, SpringPreset.Snappy, v => AllAppsTranslate.X = v);
+            SpringMotion.AnimateFrom(this, "sa-op", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => AllAppsLayer.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: 0.03);
+            SpringMotion.AnimateFrom(this, "sa-tx", 18.0, 0.0, SpringPreset.SmoothFollow, v => AllAppsTranslate.X = v, delaySeconds: 0.03);
         }
         else if (next == StartMode.MoreRecent)
         {
             PopulateMoreRecent();
             MoreRecentLayer.Visibility = Visibility.Visible;
-            SpringMotion.AnimateFrom(this, "sm-op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.01 }, v => MoreRecentLayer.Opacity = Math.Clamp(v, 0.0, 1.0));
-            SpringMotion.AnimateFrom(this, "sm-tx", 24.0, 0.0, SpringPreset.Snappy, v => MoreRecentTranslate.X = v);
+            SpringMotion.AnimateFrom(this, "sm-op", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => MoreRecentLayer.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: 0.03);
+            SpringMotion.AnimateFrom(this, "sm-tx", 18.0, 0.0, SpringPreset.SmoothFollow, v => MoreRecentTranslate.X = v, delaySeconds: 0.03);
         }
         else if (next == StartMode.Search)
         {
             SearchLayer.Visibility = Visibility.Visible;
-            SpringMotion.AnimateFrom(this, "ss-op", 0.0, 1.0, SpringPreset.Snappy with { Precision = 0.01 }, v => SearchLayer.Opacity = Math.Clamp(v, 0.0, 1.0));
-            SpringMotion.AnimateFrom(this, "ss-ty", 10.0, 0.0, SpringPreset.Snappy, v => SearchLayerTranslate.Y = v);
+            SpringMotion.AnimateFrom(this, "ss-op", 0.0, 1.0, SpringPreset.SmoothFadeIn, v => SearchLayer.Opacity = Math.Clamp(v, 0.0, 1.0), delaySeconds: 0.02);
+            SpringMotion.AnimateFrom(this, "ss-ty", 8.0, 0.0, SpringPreset.SmoothFollow, v => SearchLayerTranslate.Y = v, delaySeconds: 0.02);
         }
     }
 
@@ -1576,15 +1671,15 @@ public partial class StartMenuWindow : Window
 
             if (hasRealPath)
             {
-                AddPopoverItem(ContextMenuPanel, "\uE8B7", Loc.T("launcher.action.openLocation"), () => RevealInExplorer(entry.TargetPath), closeStart: true);
+                AddPopoverItem(ContextMenuPanel, "\uE8B7", Loc.T("launcher.action.openLocation"), () => AppActionHelper.RevealInExplorer(entry.TargetPath), closeStart: true);
             }
 
-            AddPopoverItem(ContextMenuPanel, "\uE74D", Loc.T("launcher.action.uninstall"), () => LaunchShellUri("ms-settings:appsfeatures"), closeStart: true);
+            AddPopoverItem(ContextMenuPanel, "\uE74D", Loc.T("launcher.action.uninstall"), () => AppActionHelper.TryUninstallApp(entry), closeStart: true);
         }
         else if (entry.Kind is LauncherItemKind.File or LauncherItemKind.Folder)
         {
             AddPopoverItem(ContextMenuPanel, "\uE8A7", Loc.T("common.open"), () => ExecutePrimaryAction(entry), closeStart: false);
-            AddPopoverItem(ContextMenuPanel, "\uE8B7", Loc.T("launcher.action.openLocation"), () => RevealInExplorer(entry.TargetPath), closeStart: true);
+            AddPopoverItem(ContextMenuPanel, "\uE8B7", Loc.T("launcher.action.openLocation"), () => AppActionHelper.RevealInExplorer(entry.TargetPath), closeStart: true);
             AddPopoverItem(ContextMenuPanel, "\uE8C8", Loc.T("settings.about.copyPath"), () =>
             {
                 try { Clipboard.SetText(entry.TargetPath); } catch { }
@@ -1737,10 +1832,12 @@ public partial class StartMenuWindow : Window
         LaunchEntryProcess(entry, runAsAdmin: false);
     }
 
-    private static void LaunchEntryProcess(LauncherEntry entry, bool runAsAdmin)
+    private void LaunchEntryProcess(LauncherEntry entry, bool runAsAdmin)
     {
         try
         {
+            _controller.FocusHandoff.ExpectLaunch(entry.TargetPath, entry.Name, entry.AppsFolderId);
+
             if (entry.TargetPath.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
                 || entry.TargetPath.StartsWith("ms-", StringComparison.OrdinalIgnoreCase)
                 || entry.TargetPath.StartsWith("http", StringComparison.OrdinalIgnoreCase))
@@ -1816,10 +1913,44 @@ public partial class StartMenuWindow : Window
         return char.ToUpper(first, Loc.Culture).ToString();
     }
 
+    private void ApplyAvatarImage(BitmapImage avatar)
+    {
+        var imgBrush = new ImageBrush(avatar) { Stretch = Stretch.UniformToFill };
+        imgBrush.Freeze();
+        UserAvatarImageEllipse.Fill = imgBrush;
+        UserAvatarImageEllipse.Visibility = Visibility.Visible;
+        UserAvatarFallback.Visibility = Visibility.Collapsed;
+    }
+
+    internal static void PrewarmDataAsync(bool isDark, bool prewarmPhone)
+    {
+        _ = Task.Run(() =>
+        {
+            try { LoadWindowsAccountPicture(); } catch { }
+            if (prewarmPhone)
+            {
+                try { ParsePhoneCompanionSnapshot(isDark); } catch { }
+            }
+        });
+    }
+
+    internal static BitmapImage? TryGetCachedAccountPicture(out bool alreadyLoaded)
+    {
+        lock (AccountPicLock)
+        {
+            alreadyLoaded = _accountPictureLoaded;
+            return _accountPicture;
+        }
+    }
+
     internal static BitmapImage? LoadWindowsAccountPicture()
     {
-        if (_accountPictureLoaded) return _accountPicture;
-        _accountPictureLoaded = true;
+        lock (AccountPicLock)
+        {
+            if (_accountPictureLoaded) return _accountPicture;
+            _accountPictureLoaded = true;
+        }
+        BitmapImage? loaded = null;
         try
         {
             string? sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
@@ -1838,15 +1969,21 @@ public partial class StartMenuWindow : Window
                     bmp.BeginInit();
                     bmp.StreamSource = ms;
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.DecodePixelWidth = 64;
                     bmp.EndInit();
                     bmp.Freeze();
-                    _accountPicture = bmp;
-                    return bmp;
+                    loaded = bmp;
+                    break;
                 }
             }
         }
         catch { }
-        return null;
+
+        lock (AccountPicLock)
+        {
+            _accountPicture = loaded;
+        }
+        return loaded;
     }
 
     private bool ResolveDarkTheme()
@@ -1857,31 +1994,8 @@ public partial class StartMenuWindow : Window
         return !SystemStatusService.ReadSystemUsesLightTheme();
     }
 
-    private static Color ResolveAccentColor(bool isDark)
-    {
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM");
-            if (key?.GetValue("AccentColor") is int rawInt)
-            {
-                uint abgr = unchecked((uint)rawInt);
-                byte r = (byte)(abgr & 0xFF);
-                byte g = (byte)((abgr >> 8) & 0xFF);
-                byte b = (byte)((abgr >> 16) & 0xFF);
-                if (isDark)
-                {
-                    return Color.FromRgb(
-                        (byte)Math.Clamp((int)(r * 0.72 + 72), 80, 255),
-                        (byte)Math.Clamp((int)(g * 0.72 + 72), 80, 255),
-                        (byte)Math.Clamp((int)(b * 0.72 + 72), 80, 255));
-                }
-                return Color.FromRgb(r, g, b);
-            }
-        }
-        catch { }
-
-        return isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);
-    }
+    private static Color ResolveAccentColor(bool isDark) =>
+        isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);
 
     // ─── Event Handlers ──────────────────────────────────────────────────────────
 
@@ -1899,7 +2013,69 @@ public partial class StartMenuWindow : Window
 
     private void PopulatePhoneCompanion()
     {
-        LoadPhoneCompanionData();
+        PhoneCompanionSnapshot? cached;
+        lock (PhoneCacheLock)
+        {
+            cached = _cachedPhoneSnapshot;
+        }
+
+        if (cached != null)
+        {
+            ApplyPhoneSnapshot(cached);
+            RenderPhoneCompanionUi();
+        }
+        else
+        {
+            RenderPhoneCompanionUi();
+        }
+
+        int seq = ++_phoneRefreshSeq;
+        bool dark = _isDark;
+        _ = Task.Run(() => ParsePhoneCompanionSnapshot(dark)).ContinueWith(t =>
+        {
+            if (!t.IsCompletedSuccessfully) return;
+            var fresh = t.Result;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isOpen || _isClosing || seq != _phoneRefreshSeq || _isDark != dark) return;
+                if (PhoneCompanionFrame.Visibility != Visibility.Visible) return;
+                if (ReferenceEquals(_appliedPhoneSnapshot, fresh)) return;
+                ApplyPhoneSnapshot(fresh);
+                RenderPhoneCompanionUi();
+            });
+        }, TaskScheduler.Default);
+    }
+
+    private void ApplyPhoneSnapshot(PhoneCompanionSnapshot snap)
+    {
+        _appliedPhoneSnapshot = snap;
+        _phoneIsOnboarding = snap.IsOnboarding;
+        _phoneAndroidUrl = snap.AndroidUrl;
+        _phoneIosUrl = snap.IosUrl;
+        _phoneDeviceName = snap.DeviceName;
+        _phoneMockupUrl = snap.MockupUrl;
+        _phoneMockupTooltip = snap.MockupTooltip;
+        _phoneOpenAppUrl = snap.OpenAppUrl;
+        _phoneBatteryText = snap.BatteryText;
+        _phoneBatteryTooltip = snap.BatteryTooltip;
+        _phoneRecentHeading = snap.RecentHeading;
+        _phoneHeroImage = snap.HeroImage;
+        _phoneMockupLayers.Clear();
+        _phoneMockupLayers.AddRange(snap.MockupLayers);
+        _phoneStatusIcons.Clear();
+        _phoneStatusIcons.AddRange(snap.StatusIcons);
+        _phoneFeatures.Clear();
+        _phoneFeatures.AddRange(snap.Features);
+        _phoneRecentItems.Clear();
+        _phoneRecentItems.AddRange(snap.RecentItems);
+        _phonePrimaryActions.Clear();
+        _phonePrimaryActions.AddRange(snap.PrimaryActions);
+        _phoneSettingsActions.Clear();
+        _phoneSettingsActions.AddRange(snap.SettingsActions);
+    }
+
+    private void RenderPhoneCompanionUi()
+    {
         PhoneOnboardingPanel.Children.Clear();
         PhoneConnectedHeaderHost.Children.Clear();
         PhoneConnectedBody.Children.Clear();
@@ -2555,7 +2731,7 @@ public partial class StartMenuWindow : Window
         };
     }
 
-    private void LoadPhoneCompanionData()
+    private static PhoneCompanionSnapshot ParsePhoneCompanionSnapshot(bool isDark)
     {
         try
         {
@@ -2569,32 +2745,21 @@ public partial class StartMenuWindow : Window
 
             if (!File.Exists(jsonPath))
             {
-                _phoneIsOnboarding = true;
-                _phoneJsonLoaded = false;
-                return;
+                var empty = new PhoneCompanionSnapshot { MtimeUtc = DateTime.MinValue, IsDark = isDark, IsOnboarding = true };
+                lock (PhoneCacheLock) { _cachedPhoneSnapshot = empty; }
+                return empty;
             }
 
             DateTime mtime = File.GetLastWriteTimeUtc(jsonPath);
-            if (_phoneJsonLoaded && mtime == _phoneJsonMtimeUtc && _phoneLoadedDark == _isDark) return;
+            lock (PhoneCacheLock)
+            {
+                if (_cachedPhoneSnapshot != null && _cachedPhoneSnapshot.MtimeUtc == mtime && _cachedPhoneSnapshot.IsDark == isDark)
+                {
+                    return _cachedPhoneSnapshot;
+                }
+            }
 
-            _phoneJsonMtimeUtc = mtime;
-            _phoneLoadedDark = _isDark;
-            _phoneJsonLoaded = true;
-
-            _phoneDeviceName = string.Empty;
-            _phoneMockupUrl = "ms-phone:";
-            _phoneMockupTooltip = string.Empty;
-            _phoneOpenAppUrl = "ms-phone:";
-            _phoneBatteryText = string.Empty;
-            _phoneBatteryTooltip = string.Empty;
-            _phoneRecentHeading = string.Empty;
-            _phoneHeroImage = null;
-            _phoneMockupLayers.Clear();
-            _phoneStatusIcons.Clear();
-            _phoneFeatures.Clear();
-            _phoneRecentItems.Clear();
-            _phonePrimaryActions.Clear();
-            _phoneSettingsActions.Clear();
+            var snap = new PhoneCompanionSnapshot { MtimeUtc = mtime, IsDark = isDark };
 
             using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
             var root = doc.RootElement;
@@ -2607,17 +2772,18 @@ public partial class StartMenuWindow : Window
                 tag = tagEl.GetString();
             }
 
-            _phoneIsOnboarding = string.Equals(tag, "stub-onboarding", StringComparison.OrdinalIgnoreCase);
+            snap.IsOnboarding = string.Equals(tag, "stub-onboarding", StringComparison.OrdinalIgnoreCase);
 
-            if (_phoneIsOnboarding)
+            if (snap.IsOnboarding)
             {
                 string? heroDataUrl = null;
-                WalkOnboardingJson(root, ref heroDataUrl);
+                WalkOnboardingJson(root, snap, ref heroDataUrl);
                 if (!string.IsNullOrEmpty(heroDataUrl))
                 {
-                    _phoneHeroImage = DecodeDataUriBitmap(heroDataUrl);
+                    snap.HeroImage = DecodeDataUriBitmap(heroDataUrl);
                 }
-                return;
+                lock (PhoneCacheLock) { _cachedPhoneSnapshot = snap; }
+                return snap;
             }
 
             // Parse companionActions (connected footer + settings menu)
@@ -2634,24 +2800,28 @@ public partial class StartMenuWindow : Window
 
                     var entry = new PhoneCompanionAction(title, url, category, glyph);
                     if (category.Equals("actions", StringComparison.OrdinalIgnoreCase))
-                        _phonePrimaryActions.Add(entry);
+                        snap.PrimaryActions.Add(entry);
                     else if (category.Equals("settings", StringComparison.OrdinalIgnoreCase))
-                        _phoneSettingsActions.Add(entry);
+                        snap.SettingsActions.Add(entry);
                 }
             }
 
             if (root.TryGetProperty("body", out var bodyEl) && bodyEl.ValueKind == JsonValueKind.Array)
             {
-                ParseConnectedBody(bodyEl);
+                ParseConnectedBody(bodyEl, snap, isDark);
             }
+
+            lock (PhoneCacheLock) { _cachedPhoneSnapshot = snap; }
+            return snap;
         }
         catch
         {
-            _phoneIsOnboarding = true;
+            var fallback = new PhoneCompanionSnapshot { MtimeUtc = DateTime.MinValue, IsDark = isDark, IsOnboarding = true };
+            lock (PhoneCacheLock) { _cachedPhoneSnapshot ??= fallback; return _cachedPhoneSnapshot; }
         }
     }
 
-    private void WalkOnboardingJson(JsonElement el, ref string? heroDataUrl)
+    private static void WalkOnboardingJson(JsonElement el, PhoneCompanionSnapshot snap, ref string? heroDataUrl)
     {
         switch (el.ValueKind)
         {
@@ -2668,27 +2838,27 @@ public partial class StartMenuWindow : Window
                 else if (type == "Action.OpenUrl")
                 {
                     string url = GetJsonString(el, "url");
-                    if (url.Contains("devicetype=Android", StringComparison.OrdinalIgnoreCase)) _phoneAndroidUrl = url;
-                    else if (url.Contains("devicetype=iOS", StringComparison.OrdinalIgnoreCase)) _phoneIosUrl = url;
+                    if (url.Contains("devicetype=Android", StringComparison.OrdinalIgnoreCase)) snap.AndroidUrl = url;
+                    else if (url.Contains("devicetype=iOS", StringComparison.OrdinalIgnoreCase)) snap.IosUrl = url;
                 }
                 foreach (var prop in el.EnumerateObject())
                 {
                     if (prop.Name == "url" && prop.Value.ValueKind == JsonValueKind.String && prop.Value.GetString()!.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    WalkOnboardingJson(prop.Value, ref heroDataUrl);
+                    WalkOnboardingJson(prop.Value, snap, ref heroDataUrl);
                 }
                 break;
 
             case JsonValueKind.Array:
                 foreach (var item in el.EnumerateArray())
                 {
-                    WalkOnboardingJson(item, ref heroDataUrl);
+                    WalkOnboardingJson(item, snap, ref heroDataUrl);
                 }
                 break;
         }
     }
 
-    private void ParseConnectedBody(JsonElement bodyArray)
+    private static void ParseConnectedBody(JsonElement bodyArray, PhoneCompanionSnapshot snap, bool isDark)
     {
         bool statusFound = false;
 
@@ -2698,36 +2868,36 @@ public partial class StartMenuWindow : Window
             string customStyle = GetJsonString(node, "customStyle");
             if (customStyle.Equals("scroll", StringComparison.OrdinalIgnoreCase))
             {
-                WalkConnectedScroll(node);
+                WalkConnectedScroll(node, snap, isDark);
                 continue;
             }
 
-            if (_phoneMockupLayers.Count == 0 && TryParseMockupImageSet(node))
+            if (snap.MockupLayers.Count == 0 && TryParseMockupImageSet(node, snap, isDark))
                 continue;
 
             string type = GetJsonString(node, "type");
-            if (string.IsNullOrEmpty(_phoneDeviceName) && type == "TextBlock")
+            if (string.IsNullOrEmpty(snap.DeviceName) && type == "TextBlock")
             {
                 string txt = GetJsonString(node, "text").Trim();
                 if (!string.IsNullOrEmpty(txt))
                 {
-                    _phoneDeviceName = txt;
+                    snap.DeviceName = txt;
                     continue;
                 }
             }
 
-            if (!statusFound && type == "ColumnSet" && TryParseStatusRow(node))
+            if (!statusFound && type == "ColumnSet" && TryParseStatusRow(node, snap, isDark))
             {
                 statusFound = true;
                 continue;
             }
 
             // Fallback in case schema nests scroll/lists inside an outer container
-            WalkConnectedScroll(node);
+            WalkConnectedScroll(node, snap, isDark);
         }
     }
 
-    private bool TryParseMockupImageSet(JsonElement node)
+    private static bool TryParseMockupImageSet(JsonElement node, PhoneCompanionSnapshot snap, bool isDark)
     {
         bool found = false;
         string parentTooltip = GetJsonString(node, "tooltip");
@@ -2761,13 +2931,13 @@ public partial class StartMenuWindow : Window
                     {
                         string dataUri = GetJsonString(imgEl, "url");
                         if (!dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
-                        var src = DecodeDataUriImage(dataUri, adaptMonochrome: false, isDark: _isDark);
-                        if (src != null) _phoneMockupLayers.Add(src);
+                        var src = DecodeDataUriImage(dataUri, adaptMonochrome: false, isDark: isDark);
+                        if (src != null) snap.MockupLayers.Add(src);
                     }
-                    if (_phoneMockupLayers.Count > 0)
+                    if (snap.MockupLayers.Count > 0)
                     {
-                        if (!string.IsNullOrWhiteSpace(nextUrl)) _phoneMockupUrl = nextUrl;
-                        if (!string.IsNullOrWhiteSpace(nextTip)) _phoneMockupTooltip = nextTip;
+                        if (!string.IsNullOrWhiteSpace(nextUrl)) snap.MockupUrl = nextUrl;
+                        if (!string.IsNullOrWhiteSpace(nextTip)) snap.MockupTooltip = nextTip;
                         found = true;
                         return;
                     }
@@ -2791,7 +2961,7 @@ public partial class StartMenuWindow : Window
         return found;
     }
 
-    private bool TryParseStatusRow(JsonElement colSet)
+    private static bool TryParseStatusRow(JsonElement colSet, PhoneCompanionSnapshot snap, bool isDark)
     {
         if (!colSet.TryGetProperty("columns", out var cols) || cols.ValueKind != JsonValueKind.Array)
             return false;
@@ -2804,19 +2974,19 @@ public partial class StartMenuWindow : Window
         {
             if (col.ValueKind != JsonValueKind.Object) continue;
             string colTip = GetJsonString(col, "tooltip");
-            FindStatusColumnContent(col, colTip, tempIcons, ref tempText, ref tempTextTip);
+            FindStatusColumnContent(col, colTip, tempIcons, ref tempText, ref tempTextTip, isDark);
         }
 
         if (tempIcons.Count == 0 && string.IsNullOrWhiteSpace(tempText))
             return false;
 
-        _phoneStatusIcons.AddRange(tempIcons);
-        _phoneBatteryText = tempText;
-        _phoneBatteryTooltip = tempTextTip;
+        snap.StatusIcons.AddRange(tempIcons);
+        snap.BatteryText = tempText;
+        snap.BatteryTooltip = tempTextTip;
         return true;
     }
 
-    private void FindStatusColumnContent(JsonElement el, string inheritedTip, List<PhoneStatusIcon> icons, ref string text, ref string textTip)
+    private static void FindStatusColumnContent(JsonElement el, string inheritedTip, List<PhoneStatusIcon> icons, ref string text, ref string textTip, bool isDark)
     {
         if (el.ValueKind == JsonValueKind.Object)
         {
@@ -2831,7 +3001,7 @@ public partial class StartMenuWindow : Window
                 if (dataUri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && w is >= 12 and <= 28)
                 {
                     string alt = GetJsonString(el, "altText");
-                    var img = DecodeDataUriImage(dataUri, adaptMonochrome: true, isDark: _isDark);
+                    var img = DecodeDataUriImage(dataUri, adaptMonochrome: true, isDark: isDark);
                     if (img != null)
                     {
                         icons.Add(new PhoneStatusIcon(img, string.IsNullOrWhiteSpace(tip) ? alt : tip, w));
@@ -2853,19 +3023,19 @@ public partial class StartMenuWindow : Window
             foreach (var prop in el.EnumerateObject())
             {
                 if (prop.Name == "preview") continue;
-                FindStatusColumnContent(prop.Value, tip, icons, ref text, ref textTip);
+                FindStatusColumnContent(prop.Value, tip, icons, ref text, ref textTip, isDark);
             }
         }
         else if (el.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in el.EnumerateArray())
             {
-                FindStatusColumnContent(item, inheritedTip, icons, ref text, ref textTip);
+                FindStatusColumnContent(item, inheritedTip, icons, ref text, ref textTip, isDark);
             }
         }
     }
 
-    private void WalkConnectedScroll(JsonElement el)
+    private static void WalkConnectedScroll(JsonElement el, PhoneCompanionSnapshot snap, bool isDark)
     {
         if (el.ValueKind == JsonValueKind.Object)
         {
@@ -2873,9 +3043,9 @@ public partial class StartMenuWindow : Window
             if (type == "TextBlock" && GetJsonString(el, "style").Equals("heading", StringComparison.OrdinalIgnoreCase))
             {
                 string heading = GetJsonString(el, "text").Trim();
-                if (!string.IsNullOrEmpty(heading) && string.IsNullOrEmpty(_phoneRecentHeading))
+                if (!string.IsNullOrEmpty(heading) && string.IsNullOrEmpty(snap.RecentHeading))
                 {
-                    _phoneRecentHeading = heading;
+                    snap.RecentHeading = heading;
                 }
                 return;
             }
@@ -2888,7 +3058,7 @@ public partial class StartMenuWindow : Window
                     {
                         if (rowEl.ValueKind == JsonValueKind.Object && GetJsonString(rowEl, "type") == "ColumnSet")
                         {
-                            ParseConnectedListRow(rowEl);
+                            ParseConnectedListRow(rowEl, snap, isDark);
                         }
                     }
                 }
@@ -2900,19 +3070,19 @@ public partial class StartMenuWindow : Window
                 if (prop.Name == "preview") continue;
                 if (prop.Name == "url" && prop.Value.ValueKind == JsonValueKind.String && prop.Value.GetString()!.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                     continue;
-                WalkConnectedScroll(prop.Value);
+                WalkConnectedScroll(prop.Value, snap, isDark);
             }
         }
         else if (el.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in el.EnumerateArray())
             {
-                WalkConnectedScroll(item);
+                WalkConnectedScroll(item, snap, isDark);
             }
         }
     }
 
-    private void ParseConnectedListRow(JsonElement rowEl)
+    private static void ParseConnectedListRow(JsonElement rowEl, PhoneCompanionSnapshot snap, bool isDark)
     {
         string url = string.Empty;
         string tooltip = GetJsonString(rowEl, "tooltip");
@@ -2972,18 +3142,18 @@ public partial class StartMenuWindow : Window
         if (isRecent)
         {
             ImageSource? icon = !string.IsNullOrEmpty(imgDataUri)
-                ? DecodeDataUriImage(imgDataUri, adaptMonochrome: false, isDark: _isDark)
+                ? DecodeDataUriImage(imgDataUri, adaptMonochrome: false, isDark: isDark)
                 : null;
             string subtitle = rowTexts.Count >= 2 ? rowTexts[1] : string.Empty;
             PhoneRecentPreview? preview = hasPreview ? ParseRecentPreview(previewEl) : null;
-            _phoneRecentItems.Add(new PhoneRecentItem(icon, rowTexts[0], subtitle, tooltip, url, preview));
+            snap.RecentItems.Add(new PhoneRecentItem(icon, rowTexts[0], subtitle, tooltip, url, preview));
         }
         else
         {
             ImageSource? icon = !string.IsNullOrEmpty(imgDataUri)
-                ? DecodeDataUriImage(imgDataUri, adaptMonochrome: true, isDark: _isDark)
+                ? DecodeDataUriImage(imgDataUri, adaptMonochrome: true, isDark: isDark)
                 : null;
-            _phoneFeatures.Add(new PhoneFeatureItem(icon, rowTexts[0], tooltip, url));
+            snap.Features.Add(new PhoneFeatureItem(icon, rowTexts[0], tooltip, url));
         }
     }
 
@@ -3243,12 +3413,14 @@ public partial class StartMenuWindow : Window
     private void ExplorerBtn_Click(object sender, RoutedEventArgs e)
     {
         CloseAnimated();
+        _controller.FocusHandoff.ExpectLaunch("explorer.exe", Loc.T("system.fileExplorer"));
         RunShellCommand("explorer.exe", string.Empty);
     }
 
     private void SettingsBtn_Click(object sender, RoutedEventArgs e)
     {
         CloseAnimated();
+        _controller.FocusHandoff.ExpectLaunch("ms-settings:", Loc.T("common.settings"), "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel");
         LaunchShellUri("ms-settings:");
     }
 

@@ -28,6 +28,24 @@ public partial class DesktopSurfaceWindow
 {
     private const double IconDragThreshold = 5.0;
 
+    private static readonly DropShadowEffect IconPlateShadow = WidgetVisualHelper.Freeze(new DropShadowEffect
+    {
+        Color = Colors.Black,
+        BlurRadius = 10,
+        ShadowDepth = 4,
+        Opacity = 0.34,
+        RenderingBias = RenderingBias.Performance,
+    });
+
+    private static readonly DropShadowEffect IconLabelShadow = WidgetVisualHelper.Freeze(new DropShadowEffect
+    {
+        Color = Colors.Black,
+        BlurRadius = 5,
+        ShadowDepth = 1.5,
+        Opacity = 0.92,
+        RenderingBias = RenderingBias.Performance,
+    });
+
     private readonly HashSet<string> _selectedIconIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _outboundDragIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Border> _iconVisuals = new(StringComparer.Ordinal);
@@ -169,14 +187,7 @@ public partial class DesktopSurfaceWindow
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = glyphEl,
-            Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 10,
-                ShadowDepth = 4,
-                Opacity = 0.34,
-                RenderingBias = RenderingBias.Performance,
-            },
+            Effect = IconPlateShadow,
         };
         _iconPlates[item.Id] = plate;
         stack.Children.Add(plate);
@@ -224,14 +235,7 @@ public partial class DesktopSurfaceWindow
                 MaxWidth = 84,
                 MaxHeight = 31,
                 LineHeight = 14.2,
-                Effect = isSelected ? null : new DropShadowEffect
-                {
-                    Color = Colors.Black,
-                    BlurRadius = 5,
-                    ShadowDepth = 1.5,
-                    Opacity = 0.92,
-                    RenderingBias = RenderingBias.Performance,
-                },
+                Effect = isSelected ? null : IconLabelShadow,
             };
             var lblPill = new Border
             {

@@ -103,7 +103,8 @@
             <Border x:Name="ShellBorder"
                     CornerRadius="20"
                     BorderThickness="1"
-                    BorderBrush="#28FFFFFF">
+                    BorderBrush="#28FFFFFF"
+                    RenderOptions.ClearTypeHint="Enabled">
                 <Grid x:Name="ShellInner">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />

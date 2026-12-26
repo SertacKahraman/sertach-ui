@@ -33,6 +33,7 @@ public partial class DynamicIslandWindow
     {
         None,
         Media,
+        Stash,
         Download,
         Timer,
     }
@@ -74,13 +75,15 @@ public partial class DynamicIslandWindow
     public event Action? OpenDownloadsFolderRequested;
 
     private bool HasAnyExpandableActivity =>
-        _hasMedia || _downloadState.IsActive || _timerState.IsActive;
+        _hasMedia || _downloadState.IsActive || _timerState.IsActive || _stashItems.Count > 0 || _isStashDragHover;
 
     private LiveActivityMode ResolveHighestPriorityActivity()
     {
+        if (_isStashDragHover) return LiveActivityMode.Stash;
         if (_timerState.IsActive) return LiveActivityMode.Timer;
         if (_downloadState.IsActive) return LiveActivityMode.Download;
         if (_hasMedia) return LiveActivityMode.Media;
+        if (_stashItems.Count > 0) return LiveActivityMode.Stash;
         return LiveActivityMode.None;
     }
 
@@ -96,7 +99,7 @@ public partial class DynamicIslandWindow
                 Collapse();
                 return;
             }
-            if (!_hudActive && !_isExpanded && wasActive)
+            if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded && wasActive)
             {
                 SyncRestingActivityVisual(animated: true);
             }
@@ -109,7 +112,7 @@ public partial class DynamicIslandWindow
             return;
         }
 
-        if (!_hudActive && !_isExpanded)
+        if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded)
         {
             if (_activeCompactMode == LiveActivityMode.Download && LiveCompactContent.Visibility == Visibility.Visible)
             {
@@ -135,7 +138,7 @@ public partial class DynamicIslandWindow
                 Collapse();
                 return;
             }
-            if (!_hudActive && !_isExpanded && wasActive)
+            if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded && wasActive)
             {
                 SyncRestingActivityVisual(animated: true);
             }
@@ -165,7 +168,7 @@ public partial class DynamicIslandWindow
             return;
         }
 
-        if (!_hudActive && !_isExpanded)
+        if (!_hudActive && !_otpActive && !_shotActive && !_isExpanded)
         {
             if (_activeCompactMode == LiveActivityMode.Timer && LiveCompactContent.Visibility == Visibility.Visible)
             {
@@ -208,7 +211,7 @@ public partial class DynamicIslandWindow
     /// </summary>
     private void SyncRestingActivityVisual(bool animated)
     {
-        if (_hudActive || _otpActive || _isExpanded) return;
+        if (_hudActive || _otpActive || _shotActive || _isExpanded) return;
 
         LiveActivityMode target = ResolveHighestPriorityActivity();
         _activeExpandedMode = LiveActivityMode.None;
@@ -254,12 +257,14 @@ public partial class DynamicIslandWindow
         {
             _activeCompactMode = LiveActivityMode.Media;
             StopLiveCompactAnimations();
+            SyncMergedMediaStashDock();
+            double mediaW = GetMediaCompactWidth();
             FadeOutElement(LiveCompactContent, 80);
             FadeOutElement(IdleContent, 80);
 
             if (animated)
             {
-                AnimateCardGeometry(CompactWidth, CompactHeight, GetCompactRadius(), TimeSpan.FromMilliseconds(270), morphEase);
+                AnimateCardGeometry(mediaW, CompactHeight, GetCompactRadius(), TimeSpan.FromMilliseconds(270), morphEase);
                 CompactContent.Visibility = Visibility.Visible;
                 CompactContent.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160))
                 {
@@ -268,7 +273,7 @@ public partial class DynamicIslandWindow
             }
             else
             {
-                ApplyCardGeometryImmediate(CompactWidth, CompactHeight, GetCompactRadius());
+                ApplyCardGeometryImmediate(mediaW, CompactHeight, GetCompactRadius());
                 IdleContent.Visibility = Visibility.Collapsed;
                 LiveCompactContent.Visibility = Visibility.Collapsed;
                 CompactContent.Visibility = Visibility.Visible;
@@ -287,7 +292,12 @@ public partial class DynamicIslandWindow
         FadeOutElement(IdleContent, 80);
 
         BuildLiveCompactPill(target);
-        double pillW = target == LiveActivityMode.Timer ? 186 : 236;
+        double pillW = target switch
+        {
+            LiveActivityMode.Timer => 186,
+            LiveActivityMode.Stash => _stashItems.Count <= 1 ? 122 : (_stashItems.Count == 2 ? 132 : 142),
+            _ => 236,
+        };
 
         if (animated)
         {
@@ -341,6 +351,20 @@ public partial class DynamicIslandWindow
     {
         StopLiveCompactAnimations();
 
+        if (mode == LiveActivityMode.Stash)
+        {
+            BuildStashCompactPill();
+            return;
+        }
+
+        LiveCompactIconHost.Width = 18;
+        LiveCompactIconHost.ClipToBounds = true;
+        LiveCompactMetaBadge.Background = Brushes.Transparent;
+        LiveCompactMetaBadge.MinWidth = 0;
+        LiveCompactMetaBadge.Height = double.NaN;
+        LiveCompactMetaBadge.Padding = new Thickness(0);
+        LiveCompactMetaText.FontSize = 11.5;
+
         if (mode == LiveActivityMode.Timer)
         {
             var ring = new Border
@@ -383,8 +407,8 @@ public partial class DynamicIslandWindow
             }
 
             LiveCompactTitleText.HorizontalAlignment = HorizontalAlignment.Left;
-            LiveCompactTitleText.Foreground = new SolidColorBrush(Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF));
-            LiveCompactMetaText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xB3, 0x40));
+            LiveCompactTitleText.Foreground = new SolidColorBrush(IslandInk(0xD8, 0xE6));
+            LiveCompactMetaText.Foreground = new SolidColorBrush(IslandAccentAmber);
             UpdateTimerCompactInPlace(_timerState);
         }
         else if (mode == LiveActivityMode.Download)
@@ -395,7 +419,7 @@ public partial class DynamicIslandWindow
                 Text = "\uE896",
                 FontFamily = IconFont,
                 FontSize = 13,
-                Foreground = new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)),
+                Foreground = new SolidColorBrush(IslandInk(0xF2, 0xEC)),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 RenderTransform = arrowShift,
@@ -421,8 +445,8 @@ public partial class DynamicIslandWindow
             });
 
             LiveCompactTitleText.HorizontalAlignment = HorizontalAlignment.Center;
-            LiveCompactTitleText.Foreground = new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
-            LiveCompactMetaText.Foreground = new SolidColorBrush(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF));
+            LiveCompactTitleText.Foreground = new SolidColorBrush(IslandInk(0xF2, 0xEC));
+            LiveCompactMetaText.Foreground = new SolidColorBrush(IslandInk(0xB8, 0xA8));
             UpdateDownloadCompactInPlace(_downloadState);
         }
     }
@@ -474,7 +498,12 @@ public partial class DynamicIslandWindow
         StopLiveExpandedAnimations();
         _activeExpandedMode = mode;
 
-        if (mode == LiveActivityMode.Timer && _timerState.IsFinished)
+        if (mode == LiveActivityMode.Stash)
+        {
+            _timerBuiltAsFinishedAlert = false;
+            BuildStashExpandedCard();
+        }
+        else if (mode == LiveActivityMode.Timer && _timerState.IsFinished)
         {
             _timerBuiltAsFinishedAlert = true;
             _currentExpandedWidth = TimerAlertWidth;
@@ -564,9 +593,9 @@ public partial class DynamicIslandWindow
         {
             var mediaSwitch = BuildIslandPillButton(
                 "♪",
-                Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF),
-                Color.FromArgb(0x3C, 0xFF, 0xFF, 0xFF),
-                Colors.White,
+                IslandGlass(0x22, 0x16),
+                IslandGlass(0x3C, 0x26),
+                IslandInk(0xFF, 0xF0),
                 () => Expand(LiveActivityMode.Media),
                 width: 30,
                 height: 28,
@@ -581,7 +610,7 @@ public partial class DynamicIslandWindow
             FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
             FontSize = 26,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Brushes.White,
+            Foreground = new SolidColorBrush(IslandInk(0xFF, 0xF0)),
             LineHeight = 28,
         };
         var subText = new TextBlock
@@ -589,7 +618,7 @@ public partial class DynamicIslandWindow
             Margin = new Thickness(0, 2, 0, 0),
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF)),
+            Foreground = new SolidColorBrush(IslandInk(0xA8, 0x9C)),
         };
         textStack.Children.Add(bigTime);
         textStack.Children.Add(subText);
@@ -605,7 +634,7 @@ public partial class DynamicIslandWindow
             _timerState.IsPaused ? Loc.T("timer.resume") : Loc.T("timer.pause"),
             Color.FromArgb(0x30, 0xFF, 0x9F, 0x0A),
             Color.FromArgb(0x4E, 0xFF, 0x9F, 0x0A),
-            Color.FromRgb(0xFF, 0xCC, 0x66),
+            _isLightTheme ? Color.FromRgb(0xB4, 0x53, 0x09) : Color.FromRgb(0xFF, 0xCC, 0x66),
             () => TimerTogglePauseRequested?.Invoke(),
             height: 31,
             margin: new Thickness(0, 0, 4, 0),
@@ -614,9 +643,9 @@ public partial class DynamicIslandWindow
 
         btnGrid.Children.Add(BuildIslandPillButton(
             Loc.T("timer.addOneMin"),
-            Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF),
-            Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF),
-            Colors.White,
+            IslandGlass(0x20, 0x16),
+            IslandGlass(0x38, 0x26),
+            IslandInk(0xFF, 0xF0),
             () => TimerAddMinutesRequested?.Invoke(1),
             height: 31,
             margin: new Thickness(2, 0, 2, 0)));
@@ -625,7 +654,7 @@ public partial class DynamicIslandWindow
             Loc.T("timer.cancel"),
             Color.FromArgb(0x26, 0xFF, 0x45, 0x3A),
             Color.FromArgb(0x42, 0xFF, 0x45, 0x3A),
-            Color.FromRgb(0xFF, 0x96, 0x8F),
+            _isLightTheme ? Color.FromRgb(0xB9, 0x1C, 0x1C) : Color.FromRgb(0xFF, 0x96, 0x8F),
             () => TimerCancelRequested?.Invoke(),
             height: 31,
             margin: new Thickness(4, 0, 0, 0)));
@@ -724,8 +753,8 @@ public partial class DynamicIslandWindow
 
         var dismissBtn = BuildIslandPillButton(
             Loc.T("timer.dismiss"),
-            Color.FromArgb(0x36, 0xFF, 0x9F, 0x0A),
-            Color.FromArgb(0x55, 0xFF, 0x9F, 0x0A),
+            _isLightTheme ? Color.FromRgb(0xD9, 0x77, 0x06) : Color.FromArgb(0x36, 0xFF, 0x9F, 0x0A),
+            _isLightTheme ? Color.FromRgb(0xB4, 0x53, 0x09) : Color.FromArgb(0x55, 0xFF, 0x9F, 0x0A),
             Colors.White,
             () => TimerDismissAlertRequested?.Invoke(),
             height: 28,
@@ -740,14 +769,14 @@ public partial class DynamicIslandWindow
             FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"),
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Brushes.White,
+            Foreground = new SolidColorBrush(IslandInk(0xFF, 0xF0)),
         });
         textStack.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(_timerState.Label) ? Loc.T("timer.title") : _timerState.Label,
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF)),
+            Foreground = new SolidColorBrush(IslandInk(0xA8, 0x9C)),
         });
         dock.Children.Add(textStack);
 
@@ -767,7 +796,7 @@ public partial class DynamicIslandWindow
         {
             Width = 40,
             Height = 40,
-            Fill = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+            Fill = new SolidColorBrush(IslandGlass(0x1E, 0x14)),
         });
         var shift = new TranslateTransform(0, -3);
         var arrow = new TextBlock
@@ -775,7 +804,7 @@ public partial class DynamicIslandWindow
             Text = "\uE896",
             FontFamily = IconFont,
             FontSize = 18,
-            Foreground = new SolidColorBrush(Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF)),
+            Foreground = new SolidColorBrush(IslandInk(0xF5, 0xEC)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             RenderTransform = shift,
@@ -796,9 +825,9 @@ public partial class DynamicIslandWindow
         {
             rightRow.Children.Add(BuildIslandPillButton(
                 "♪",
-                Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF),
-                Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF),
-                Colors.White,
+                IslandGlass(0x20, 0x16),
+                IslandGlass(0x38, 0x26),
+                IslandInk(0xFF, 0xF0),
                 () => Expand(LiveActivityMode.Media),
                 width: 28,
                 height: 28,
@@ -807,9 +836,9 @@ public partial class DynamicIslandWindow
         }
         rightRow.Children.Add(BuildIslandPillButton(
             Loc.T("download.openFolder"),
-            Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF),
-            Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF),
-            Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF),
+            IslandGlass(0x22, 0x16),
+            IslandGlass(0x3A, 0x26),
+            IslandInk(0xF5, 0xEC),
             () => OpenDownloadsFolderRequested?.Invoke(),
             height: 28,
             padding: new Thickness(11, 0, 11, 0)));
@@ -822,7 +851,7 @@ public partial class DynamicIslandWindow
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
             FontSize = 13.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Brushes.White,
+            Foreground = new SolidColorBrush(IslandInk(0xFF, 0xF0)),
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         var metaTb = new TextBlock
@@ -830,7 +859,7 @@ public partial class DynamicIslandWindow
             Margin = new Thickness(0, 2, 0, 0),
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
             FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.FromArgb(0xB4, 0xFF, 0xFF, 0xFF)),
+            Foreground = new SolidColorBrush(IslandInk(0xB4, 0xA8)),
         };
         textStack.Children.Add(fileTb);
         textStack.Children.Add(metaTb);
@@ -840,13 +869,13 @@ public partial class DynamicIslandWindow
         _dlExpandedMetaText = metaTb;
         root.Children.Add(topDock);
 
-        // Row 1: Flowing monochrome silver-white indeterminate progress runner
+        // Row 1: Flowing monochrome indeterminate progress runner
         var track = new Border
         {
             Height = 7,
             CornerRadius = new CornerRadius(3.5),
             Margin = new Thickness(0, 16, 0, 0),
-            Background = new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)),
+            Background = new SolidColorBrush(IslandGlass(0x20, 0x18)),
             ClipToBounds = true,
         };
         var runnerShift = new TranslateTransform(-110, 0);
@@ -858,8 +887,8 @@ public partial class DynamicIslandWindow
             HorizontalAlignment = HorizontalAlignment.Left,
             RenderTransform = runnerShift,
             Background = new LinearGradientBrush(
-                Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF),
-                Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF),
+                IslandInk(0x26, 0x22),
+                IslandInk(0xE6, 0xD0),
                 0),
         };
         track.Child = runner;

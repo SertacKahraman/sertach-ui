@@ -101,7 +101,8 @@
             <Border x:Name="ShellBorder"
                     CornerRadius="22"
                     BorderThickness="1"
-                    BorderBrush="#2CFFFFFF">
+                    BorderBrush="#2CFFFFFF"
+                    RenderOptions.ClearTypeHint="Enabled">
                 <Grid x:Name="ShellInner">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="54" />
@@ -451,6 +452,24 @@
                                 Padding="6">
                             <StackPanel x:Name="ProfilePopoverPanel" />
                         </Border>
+                    </Grid>
+
+                    <!-- Inline Right-Click Context Menu Popover -->
+                    <Grid x:Name="ContextMenuBackdrop"
+                          Grid.Row="0"
+                          Grid.RowSpan="2"
+                          Background="Transparent"
+                          Visibility="Collapsed"
+                          MouseDown="ContextMenuBackdrop_MouseDown">
+                        <Canvas x:Name="ContextMenuCanvas">
+                            <Border x:Name="ContextMenuPopover"
+                                    MinWidth="210"
+                                    CornerRadius="12"
+                                    BorderThickness="1"
+                                    Padding="5">
+                                <StackPanel x:Name="ContextMenuPanel" />
+                            </Border>
+                        </Canvas>
                     </Grid>
                 </Grid>
             </Border>

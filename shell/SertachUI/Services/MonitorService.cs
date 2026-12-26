@@ -164,6 +164,28 @@ internal sealed class MonitorService : IDisposable
         return _monitors.FirstOrDefault(m => m.IsPrimary) ?? _monitors[0];
     }
 
+    public MonitorInfo ResolvePopupMonitor(bool followCursor)
+    {
+        if (_monitors.Count == 0) RefreshMonitors();
+        if (!followCursor || _monitors.Count <= 1)
+        {
+            return ResolveTargetMonitor();
+        }
+
+        if (Win32Native.GetCursorPos(out var pt))
+        {
+            var direct = _monitors.FirstOrDefault(m => m.Bounds.Contains(pt.X, pt.Y));
+            if (direct != null) return direct;
+
+            string screenName = Screen.FromPoint(new System.Drawing.Point(pt.X, pt.Y)).DeviceName;
+            var byScreen = _monitors.FirstOrDefault(m =>
+                string.Equals(m.DeviceName, screenName, StringComparison.OrdinalIgnoreCase));
+            if (byScreen != null) return byScreen;
+        }
+
+        return ResolveTargetMonitor();
+    }
+
     public static MonitorInfo GetTargetMonitor()
     {
         if (Current != null) return Current.ResolveTargetMonitor();

@@ -39,6 +39,25 @@ internal interface IWidgetView : IDisposable
 
 internal sealed class RoundedCard : Grid
 {
+    private static readonly DropShadowEffect LightCardShadow = CreateFrozenCardShadow(0.24);
+    private static readonly DropShadowEffect TranslucentCardShadow = CreateFrozenCardShadow(0.30);
+    private static readonly DropShadowEffect DarkCardShadow = CreateFrozenCardShadow(0.36);
+
+    private static DropShadowEffect CreateFrozenCardShadow(double opacity)
+    {
+        var s = new DropShadowEffect
+        {
+            Color = Colors.Black,
+            BlurRadius = 20,
+            ShadowDepth = 6,
+            Direction = 270,
+            Opacity = opacity,
+            RenderingBias = RenderingBias.Performance,
+        };
+        s.Freeze();
+        return s;
+    }
+
     private readonly Border _shadowLayer;
     private readonly Border _clipHost;
     private readonly Border _rimOverlay;
@@ -56,16 +75,7 @@ internal sealed class RoundedCard : Grid
         Height = height;
         SnapsToDevicePixels = true;
 
-        var shadow = new DropShadowEffect
-        {
-            Color = Colors.Black,
-            BlurRadius = 20,
-            ShadowDepth = 6,
-            Direction = 270,
-            Opacity = lightShadow ? 0.24 : (isTranslucent ? 0.30 : 0.36),
-            RenderingBias = RenderingBias.Performance,
-        };
-        shadow.Freeze();
+        var shadow = lightShadow ? LightCardShadow : (isTranslucent ? TranslucentCardShadow : DarkCardShadow);
 
         var clipGeom = WidgetVisualHelper.Freeze(
             new RectangleGeometry(new Rect(0, 0, width, height), cornerRadius, cornerRadius));
@@ -103,6 +113,12 @@ internal sealed class RoundedCard : Grid
             Background = background,
             Clip = clipGeom,
         };
+        if (!isTranslucent)
+        {
+            RenderOptions.SetClearTypeHint(_clipHost, ClearTypeHint.Enabled);
+            TextOptions.SetTextFormattingMode(_clipHost, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(_clipHost, TextRenderingMode.ClearType);
+        }
 
         // Top subtle specular bevel + crisp rim drawn OVER clipped children (like CSS inset box-shadow)
         _rimOverlay = new Border
@@ -158,7 +174,7 @@ internal static class WidgetVisualHelper
 
     private static readonly Dictionary<string, BitmapImage> DataUrlCache = new(StringComparer.Ordinal);
     private static readonly Queue<string> DataUrlOrder = new();
-    private const int MaxDataUrlCache = 96;
+    private const int MaxDataUrlCache = 36;
 
     public static Color Hex(string hex)
     {
@@ -318,6 +334,10 @@ internal static class WidgetVisualHelper
             template.Triggers.Add(trig);
         }
 
+        var pressedTrig = new Trigger { Property = System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Value = true };
+        pressedTrig.Setters.Add(new Setter(UIElement.OpacityProperty, 0.84, "bd"));
+        template.Triggers.Add(pressedTrig);
+
         var btn = new Button
         {
             Content = content,
@@ -339,6 +359,83 @@ internal static class WidgetVisualHelper
             onClick();
         };
         return btn;
+    }
+
+    public static TextBlock EnableTabularNums(TextBlock tb)
+    {
+        System.Windows.Documents.Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
+        return tb;
+    }
+
+    private static System.Windows.Style? _slimScrollDarkStyle;
+    private static System.Windows.Style? _slimScrollLightStyle;
+
+    public static void ApplySlimScrollbarStyle(FrameworkElement target, bool dark)
+    {
+        var cached = dark ? _slimScrollDarkStyle : _slimScrollLightStyle;
+        if (cached == null)
+        {
+            string thumbNormal = dark ? "#46FFFFFF" : "#4E78350F";
+            string thumbHover = dark ? "#73FFFFFF" : "#7A78350F";
+            string xaml = $@"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='ScrollBar'>
+  <Setter Property='OverridesDefaultStyle' Value='True'/>
+  <Setter Property='Width' Value='4'/>
+  <Setter Property='MinWidth' Value='4'/>
+  <Setter Property='Background' Value='Transparent'/>
+  <Setter Property='Margin' Value='0,2,1,2'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='ScrollBar'>
+        <Grid Width='4' Background='Transparent'>
+          <Track x:Name='PART_Track' IsDirectionReversed='True'>
+            <Track.DecreaseRepeatButton>
+              <RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0' Focusable='False'>
+                <RepeatButton.Template>
+                  <ControlTemplate TargetType='RepeatButton'><Border Background='Transparent'/></ControlTemplate>
+                </RepeatButton.Template>
+              </RepeatButton>
+            </Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton>
+              <RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0' Focusable='False'>
+                <RepeatButton.Template>
+                  <ControlTemplate TargetType='RepeatButton'><Border Background='Transparent'/></ControlTemplate>
+                </RepeatButton.Template>
+              </RepeatButton>
+            </Track.IncreaseRepeatButton>
+            <Track.Thumb>
+              <Thumb OverridesDefaultStyle='True'>
+                <Thumb.Template>
+                  <ControlTemplate TargetType='Thumb'>
+                    <Border x:Name='tb' Background='{thumbNormal}' CornerRadius='2'/>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property='IsMouseOver' Value='True'>
+                        <Setter TargetName='tb' Property='Background' Value='{thumbHover}'/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Thumb.Template>
+              </Thumb>
+            </Track.Thumb>
+          </Track>
+        </Grid>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>";
+            cached = System.Windows.Markup.XamlReader.Parse(xaml) as System.Windows.Style;
+            if (cached != null)
+            {
+                if (dark) _slimScrollDarkStyle = cached;
+                else _slimScrollLightStyle = cached;
+            }
+        }
+        if (cached != null)
+        {
+            target.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = cached;
+        }
     }
 
     public static TextBlock MakeFluentGlyph(string glyph, double size, Brush foreground) => new()
@@ -476,9 +573,9 @@ internal static class WidgetVisualHelper
         }
         else if (isClear && !isDay)
         {
-            cv.Children.Add(MakeVectorPath("M21.5,6.5 A9.5,9.5 0 1,0 28.7,22.1 A8.2,8.2 0 0,1 21.5,6.5 Z", moonBrush));
+            cv.Children.Add(MakeVectorPath("M18.5,6.5 A9.5,9.5 0 1,0 25.7,22.1 A8.2,8.2 0 0,1 18.5,6.5 Z", moonBrush));
             var star = new Ellipse { Width = 2.4, Height = 2.4, Fill = Solid("#FDE68A") };
-            Canvas.SetLeft(star, 25.3); Canvas.SetTop(star, 8.3);
+            Canvas.SetLeft(star, 22.3); Canvas.SetTop(star, 8.3);
             cv.Children.Add(star);
         }
         else if (isPartly)
