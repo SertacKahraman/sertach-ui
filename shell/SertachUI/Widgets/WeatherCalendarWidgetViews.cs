@@ -42,6 +42,8 @@ internal sealed class CalendarWidgetView : BaseWidgetView
             Padding = new Thickness(15, 8, 12, 7),
         };
         var headerGrid = new Grid();
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _monthBtnText = new TextBlock
         {
             FontFamily = UiFont,
@@ -54,6 +56,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
         var monthBtn = CreatePlainButton(_monthBtnText, () => { _monthOffset = 0; RenderMonth(); },
             radius: new CornerRadius(4), padding: new Thickness(1, 0, 1, 0));
         monthBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(monthBtn, 0);
         headerGrid.Children.Add(monthBtn);
 
         _navPanel = new StackPanel
@@ -61,6 +64,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
             Opacity = 0,
         };
         if (!_isPreview)
@@ -76,6 +80,7 @@ internal sealed class CalendarWidgetView : BaseWidgetView
                 hoverBg: SolidAlpha(48, 0, 0, 0), radius: new CornerRadius(8), width: 16, height: 16,
                 toolTip: Loc.T("widgets.nextMonth")));
         }
+        Grid.SetColumn(_navPanel, 1);
         headerGrid.Children.Add(_navPanel);
         header.Child = headerGrid;
         Grid.SetRow(header, 0);

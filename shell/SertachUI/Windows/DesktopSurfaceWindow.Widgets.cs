@@ -70,10 +70,6 @@ public partial class DesktopSurfaceWindow
                 .ToList()
             : new List<string>();
 
-        // Activate / deactivate WeatherService timer based on whether any weather/sun-moon widget is mounted
-        bool needsWeather = activeIds.Any(id => id is "weather" or "weather-forecast" or "sun-moon");
-        _controller.Weather.SetActive(needsWeather);
-
         // Remove unmounted widgets and dispose cleanly
         var keepSet = new HashSet<string>(activeIds, StringComparer.OrdinalIgnoreCase);
         foreach (string id in _widgetEntries.Keys.Where(k => !keepSet.Contains(k)).ToList())
@@ -84,12 +80,21 @@ public partial class DesktopSurfaceWindow
             _widgetEntries.Remove(id);
         }
 
-        // Mount newly enabled widgets
+        // Mount newly enabled widgets (guard each create so one bad custom widget never blocks the rest)
         foreach (string id in activeIds)
         {
             if (_widgetEntries.ContainsKey(id)) continue;
             var meta = WidgetLayoutEngine.Map[id];
-            var view = WidgetFactory.Create(id, _controller, isPreview: false);
+            IWidgetView view;
+            try
+            {
+                view = WidgetFactory.Create(id, _controller, isPreview: false);
+            }
+            catch (Exception ex)
+            {
+                ShellLogger.Error($"Failed mounting widget '{id}'", ex);
+                continue;
+            }
 
             var wrap = new Canvas { Width = meta.Width, Height = meta.Height, ClipToBounds = false, Background = Brushes.Transparent, Cursor = Cursors.SizeAll };
             Canvas.SetLeft(view.Root, 0);
@@ -135,11 +140,28 @@ public partial class DesktopSurfaceWindow
             wrap.MouseLeftButtonDown += (_, e) => OnWidgetMouseDown(entry, e);
             wrap.MouseMove += OnWidgetMouseMove;
             wrap.MouseLeftButtonUp += OnWidgetMouseUp;
+            wrap.LostMouseCapture += (_, _) =>
+            {
+                if (!_widgetDragActive || !ReferenceEquals(_draggingWidget, entry)) return;
+                Panel.SetZIndex(entry.Wrapper, 0);
+                Canvas.SetLeft(entry.Wrapper, entry.X);
+                Canvas.SetTop(entry.Wrapper, entry.Y);
+                ClearSnapGuides();
+                _widgetDragActive = false;
+                _widgetDragMoved = false;
+                _draggingWidget = null;
+            };
             wrap.MouseRightButtonUp += (_, e) => e.Handled = true; // Don't open empty desktop menu over widgets
 
             _widgetEntries[id] = entry;
             WidgetLayerCanvas.Children.Add(wrap);
         }
+
+        // Activate / deactivate WeatherService timer based on built-in OR custom weather widgets
+        bool needsWeather = _widgetEntries.Values.Any(e =>
+            e.Id is "weather" or "weather-forecast" or "sun-moon"
+            || (e.View is CustomJsonWidgetView cj && cj.NeedsWeather));
+        _controller.Weather.SetActive(needsWeather);
 
         RebuildWidgetsLayout();
         UpdateWidgetClockTimerState();
@@ -342,10 +364,24 @@ public partial class DesktopSurfaceWindow
         _snapGuideLines.Clear();
     }
 
+    private DateTime _lastWidgetDate = DateTime.Today;
+
+    private void NotifyWidgetsIfDateChanged()
+    {
+        var today = DateTime.Today;
+        if (today == _lastWidgetDate) return;
+        _lastWidgetDate = today;
+        foreach (var entry in _widgetEntries.Values)
+        {
+            entry.View.OnLocaleOrSettingsUpdated();
+        }
+    }
+
     private void OnWidgetClockTick(object? sender, EventArgs e)
     {
         if (_disposed || _fullscreenPaused) return;
         var now = DateTime.Now;
+        NotifyWidgetsIfDateChanged();
         foreach (var entry in _widgetEntries.Values)
         {
             if (entry.View.NeedsSecondTick) entry.View.TickClock(now);

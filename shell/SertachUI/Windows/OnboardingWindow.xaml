@@ -31,7 +31,8 @@
             </Grid.RenderTransform>
 
             <!-- Decoupled sibling shadow keeps ClearType text razor-sharp -->
-            <Border CornerRadius="24"
+            <Border x:Name="ShellShadowBorder"
+                    CornerRadius="24"
                     Background="#E60E1015"
                     IsHitTestVisible="False">
                 <Border.Effect>

@@ -40,6 +40,7 @@ internal sealed class SystemStatusService : IDisposable
 {
     private readonly CoreAudioVolume _audio = new();
     private readonly uint _ownPid = (uint)Environment.ProcessId;
+    private readonly object _wlanLock = new();
     private IntPtr _wlanHandle;
     private ulong _prevIdle;
     private ulong _prevKernel;
@@ -510,85 +511,88 @@ internal sealed class SystemStatusService : IDisposable
 
         try
         {
-            if (_wlanHandle == IntPtr.Zero)
+            lock (_wlanLock)
             {
-                if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
+                if (_wlanHandle == IntPtr.Zero)
                 {
-                    _wlanHandle = IntPtr.Zero;
+                    if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
+                    {
+                        _wlanHandle = IntPtr.Zero;
+                        return new List<WifiNetworkInfo>();
+                    }
+                }
+
+                if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+                {
                     return new List<WifiNetworkInfo>();
                 }
-            }
 
-            if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
-            {
-                return new List<WifiNetworkInfo>();
-            }
-
-            try
-            {
-                var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
-                int infoSize = Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO>();
-                IntPtr itemBase = listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>();
-
-                for (uint i = 0; i < header.dwNumberOfItems; i++)
+                try
                 {
-                    var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(itemBase + (int)(i * infoSize));
-                    Guid guid = info.InterfaceGuid;
+                    var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+                    int infoSize = Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO>();
+                    IntPtr itemBase = listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>();
 
-                    if (Win32Native.WlanGetAvailableNetworkList(_wlanHandle, ref guid, 0, IntPtr.Zero, out IntPtr netListPtr) != 0
-                        || netListPtr == IntPtr.Zero)
+                    for (uint i = 0; i < header.dwNumberOfItems; i++)
                     {
-                        continue;
-                    }
+                        var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(itemBase + (int)(i * infoSize));
+                        Guid guid = info.InterfaceGuid;
 
-                    try
-                    {
-                        uint count = (uint)Marshal.ReadInt32(netListPtr, 0);
-                        int netSize = Marshal.SizeOf<Win32Native.WLAN_AVAILABLE_NETWORK>();
-                        IntPtr netBase = netListPtr + 8; // dwNumberOfItems (4) + dwIndex (4)
-
-                        for (uint n = 0; n < count; n++)
+                        if (Win32Native.WlanGetAvailableNetworkList(_wlanHandle, ref guid, 0, IntPtr.Zero, out IntPtr netListPtr) != 0
+                            || netListPtr == IntPtr.Zero)
                         {
-                            var net = Marshal.PtrToStructure<Win32Native.WLAN_AVAILABLE_NETWORK>(netBase + (int)(n * netSize));
-                            int ssidLen = (int)Math.Min(net.dot11Ssid.uSSIDLength, 32);
-                            string ssid = ssidLen > 0
-                                ? Encoding.UTF8.GetString(net.dot11Ssid.ucSSID, 0, ssidLen).Trim()
-                                : net.strProfileName?.Trim() ?? string.Empty;
-                            if (string.IsNullOrWhiteSpace(ssid)) continue;
+                            continue;
+                        }
 
-                            bool connected = (net.dwFlags & Win32Native.WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
-                            bool hasProfile = (net.dwFlags & Win32Native.WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0
-                                && !string.IsNullOrWhiteSpace(net.strProfileName);
-                            int signal = Math.Clamp((int)net.wlanSignalQuality, 0, 100);
-                            var candidate = new WifiNetworkInfo(
-                                ssid,
-                                net.strProfileName?.Trim() ?? string.Empty,
-                                signal,
-                                connected,
-                                net.bSecurityEnabled != 0,
-                                net.dot11DefaultAuthAlgorithm,
-                                net.dot11DefaultCipherAlgorithm,
-                                hasProfile);
+                        try
+                        {
+                            uint count = (uint)Marshal.ReadInt32(netListPtr, 0);
+                            int netSize = Marshal.SizeOf<Win32Native.WLAN_AVAILABLE_NETWORK>();
+                            IntPtr netBase = netListPtr + 8; // dwNumberOfItems (4) + dwIndex (4)
 
-                            if (!map.TryGetValue(ssid, out var existing)
-                                || (candidate.Connected && !existing.Connected)
-                                || (candidate.Connected == existing.Connected && candidate.SignalQuality > existing.SignalQuality))
+                            for (uint n = 0; n < count; n++)
                             {
-                                map[ssid] = candidate;
+                                var net = Marshal.PtrToStructure<Win32Native.WLAN_AVAILABLE_NETWORK>(netBase + (int)(n * netSize));
+                                int ssidLen = (int)Math.Min(net.dot11Ssid.uSSIDLength, 32);
+                                string ssid = ssidLen > 0
+                                    ? Encoding.UTF8.GetString(net.dot11Ssid.ucSSID, 0, ssidLen).Trim()
+                                    : net.strProfileName?.Trim() ?? string.Empty;
+                                if (string.IsNullOrWhiteSpace(ssid)) continue;
+
+                                bool connected = (net.dwFlags & Win32Native.WLAN_AVAILABLE_NETWORK_CONNECTED) != 0;
+                                bool hasProfile = (net.dwFlags & Win32Native.WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0
+                                    && !string.IsNullOrWhiteSpace(net.strProfileName);
+                                int signal = Math.Clamp((int)net.wlanSignalQuality, 0, 100);
+                                var candidate = new WifiNetworkInfo(
+                                    ssid,
+                                    net.strProfileName?.Trim() ?? string.Empty,
+                                    signal,
+                                    connected,
+                                    net.bSecurityEnabled != 0,
+                                    net.dot11DefaultAuthAlgorithm,
+                                    net.dot11DefaultCipherAlgorithm,
+                                    hasProfile);
+
+                                if (!map.TryGetValue(ssid, out var existing)
+                                    || (candidate.Connected && !existing.Connected)
+                                    || (candidate.Connected == existing.Connected && candidate.SignalQuality > existing.SignalQuality))
+                                {
+                                    map[ssid] = candidate;
+                                }
                             }
                         }
-                    }
-                    finally
-                    {
-                        Win32Native.WlanFreeMemory(netListPtr);
-                    }
+                        finally
+                        {
+                            Win32Native.WlanFreeMemory(netListPtr);
+                        }
 
-                    if (map.Count > 0) break;
+                        if (map.Count > 0) break;
+                    }
                 }
-            }
-            finally
-            {
-                Win32Native.WlanFreeMemory(listPtr);
+                finally
+                {
+                    Win32Native.WlanFreeMemory(listPtr);
+                }
             }
         }
         catch
@@ -609,39 +613,42 @@ internal sealed class SystemStatusService : IDisposable
         if (string.IsNullOrWhiteSpace(profileName)) return false;
         try
         {
-            if (_wlanHandle == IntPtr.Zero)
+            lock (_wlanLock)
             {
-                if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
-                    return false;
-            }
-
-            if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
-                return false;
-
-            try
-            {
-                var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
-                if (header.dwNumberOfItems == 0) return false;
-                var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
-                    listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
-                Guid guid = info.InterfaceGuid;
-
-                var connParams = new Win32Native.WLAN_CONNECTION_PARAMETERS
+                if (_wlanHandle == IntPtr.Zero)
                 {
-                    wlanConnectionMode = 0, // profile
-                    strProfile = profileName,
-                    pDot11Ssid = IntPtr.Zero,
-                    pDesiredBssidList = IntPtr.Zero,
-                    dot11BssType = 3, // any
-                    dwFlags = 0,
-                };
-                uint res = Win32Native.WlanConnect(_wlanHandle, ref guid, ref connParams, IntPtr.Zero);
-                InvalidateNetworkCache();
-                return res == 0;
-            }
-            finally
-            {
-                Win32Native.WlanFreeMemory(listPtr);
+                    if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
+                        return false;
+                }
+
+                if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+                    return false;
+
+                try
+                {
+                    var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+                    if (header.dwNumberOfItems == 0) return false;
+                    var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(
+                        listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>());
+                    Guid guid = info.InterfaceGuid;
+
+                    var connParams = new Win32Native.WLAN_CONNECTION_PARAMETERS
+                    {
+                        wlanConnectionMode = 0, // profile
+                        strProfile = profileName,
+                        pDot11Ssid = IntPtr.Zero,
+                        pDesiredBssidList = IntPtr.Zero,
+                        dot11BssType = 3, // any
+                        dwFlags = 0,
+                    };
+                    uint res = Win32Native.WlanConnect(_wlanHandle, ref guid, ref connParams, IntPtr.Zero);
+                    InvalidateNetworkCache();
+                    return res == 0;
+                }
+                finally
+                {
+                    Win32Native.WlanFreeMemory(listPtr);
+                }
             }
         }
         catch
@@ -1556,7 +1563,12 @@ internal sealed class SystemStatusService : IDisposable
 
     public bool IsForegroundFullscreen()
     {
-        if (Win32Native.SHQueryUserNotificationState(out var quns) == 0)
+        IntPtr fg = Win32Native.GetForegroundWindow();
+        var mon = MonitorService.GetTargetMonitor();
+        bool fgOnTargetMonitor = fg == IntPtr.Zero
+            || string.Equals(MonitorService.GetMonitorForWindow(fg).DeviceName, mon.DeviceName, StringComparison.OrdinalIgnoreCase);
+
+        if (fgOnTargetMonitor && Win32Native.SHQueryUserNotificationState(out var quns) == 0)
         {
             if (quns is Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN
                 or Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE)
@@ -1565,14 +1577,13 @@ internal sealed class SystemStatusService : IDisposable
             }
             if (quns == Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY)
             {
-                IntPtr busyFg = Win32Native.GetForegroundWindow();
-                if (busyFg != IntPtr.Zero)
+                if (fg != IntPtr.Zero)
                 {
-                    Win32Native.GetWindowThreadProcessId(busyFg, out uint busyPid);
+                    Win32Native.GetWindowThreadProcessId(fg, out uint busyPid);
                     if (busyPid != 0 && busyPid != _ownPid)
                     {
                         var busyCls = new StringBuilder(64);
-                        Win32Native.GetClassName(busyFg, busyCls, busyCls.Capacity);
+                        Win32Native.GetClassName(fg, busyCls, busyCls.Capacity);
                         string bc = busyCls.ToString();
                         if (bc is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"))
                         {
@@ -1583,10 +1594,8 @@ internal sealed class SystemStatusService : IDisposable
             }
         }
 
-        IntPtr fg = Win32Native.GetForegroundWindow();
         if (fg == IntPtr.Zero) return false;
 
-        var mon = MonitorService.GetTargetMonitor();
         var b = mon.Bounds;
         var wa = Screen.FromRectangle(b).WorkingArea;
         bool workAreaReservesEdge = wa.Top > b.Top + 4 || wa.Bottom < b.Bottom - 4;
@@ -1758,65 +1767,68 @@ internal sealed class SystemStatusService : IDisposable
 
         try
         {
-            if (_wlanHandle == IntPtr.Zero)
+            lock (_wlanLock)
             {
-                if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
+                if (_wlanHandle == IntPtr.Zero)
                 {
+                    if (Win32Native.WlanOpenHandle(2, IntPtr.Zero, out _, out _wlanHandle) != 0 || _wlanHandle == IntPtr.Zero)
+                    {
+                        _wlanHandle = IntPtr.Zero;
+                        return false;
+                    }
+                }
+
+                if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
+                {
+                    // Service may have restarted; reset cached handle for next poll
+                    Win32Native.WlanCloseHandle(_wlanHandle, IntPtr.Zero);
                     _wlanHandle = IntPtr.Zero;
                     return false;
                 }
-            }
 
-            if (Win32Native.WlanEnumInterfaces(_wlanHandle, IntPtr.Zero, out IntPtr listPtr) != 0 || listPtr == IntPtr.Zero)
-            {
-                // Service may have restarted; reset cached handle for next poll
-                Win32Native.WlanCloseHandle(_wlanHandle, IntPtr.Zero);
-                _wlanHandle = IntPtr.Zero;
-                return false;
-            }
-
-            try
-            {
-                var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
-                int infoSize = Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO>();
-                IntPtr itemBase = listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>();
-
-                for (uint i = 0; i < header.dwNumberOfItems; i++)
+                try
                 {
-                    IntPtr itemPtr = itemBase + (int)(i * infoSize);
-                    var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(itemPtr);
-                    if (info.isState != 1) continue; // wlan_interface_state_connected == 1
+                    var header = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO_LIST>(listPtr);
+                    int infoSize = Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO>();
+                    IntPtr itemBase = listPtr + Marshal.SizeOf<Win32Native.WLAN_INTERFACE_INFO_LIST>();
 
-                    Guid guid = info.InterfaceGuid;
-                    if (Win32Native.WlanQueryInterface(
-                        _wlanHandle,
-                        ref guid,
-                        Win32Native.WLAN_INTF_OPCODE_CURRENT_CONNECTION,
-                        IntPtr.Zero,
-                        out _,
-                        out IntPtr connPtr,
-                        out _) == 0 && connPtr != IntPtr.Zero)
+                    for (uint i = 0; i < header.dwNumberOfItems; i++)
                     {
-                        try
+                        IntPtr itemPtr = itemBase + (int)(i * infoSize);
+                        var info = Marshal.PtrToStructure<Win32Native.WLAN_INTERFACE_INFO>(itemPtr);
+                        if (info.isState != 1) continue; // wlan_interface_state_connected == 1
+
+                        Guid guid = info.InterfaceGuid;
+                        if (Win32Native.WlanQueryInterface(
+                            _wlanHandle,
+                            ref guid,
+                            Win32Native.WLAN_INTF_OPCODE_CURRENT_CONNECTION,
+                            IntPtr.Zero,
+                            out _,
+                            out IntPtr connPtr,
+                            out _) == 0 && connPtr != IntPtr.Zero)
                         {
-                            var conn = Marshal.PtrToStructure<Win32Native.WLAN_CONNECTION_ATTRIBUTES>(connPtr);
-                            int ssidLen = (int)Math.Min(conn.wlanAssociationAttributes.dot11Ssid.uSSIDLength, 32);
-                            ssid = ssidLen > 0
-                                ? Encoding.UTF8.GetString(conn.wlanAssociationAttributes.dot11Ssid.ucSSID, 0, ssidLen)
-                                : conn.strProfileName;
-                            signalQuality = (int)conn.wlanAssociationAttributes.wlanSignalQuality;
-                            return !string.IsNullOrWhiteSpace(ssid);
-                        }
-                        finally
-                        {
-                            Win32Native.WlanFreeMemory(connPtr);
+                            try
+                            {
+                                var conn = Marshal.PtrToStructure<Win32Native.WLAN_CONNECTION_ATTRIBUTES>(connPtr);
+                                int ssidLen = (int)Math.Min(conn.wlanAssociationAttributes.dot11Ssid.uSSIDLength, 32);
+                                ssid = ssidLen > 0
+                                    ? Encoding.UTF8.GetString(conn.wlanAssociationAttributes.dot11Ssid.ucSSID, 0, ssidLen)
+                                    : conn.strProfileName;
+                                signalQuality = (int)conn.wlanAssociationAttributes.wlanSignalQuality;
+                                return !string.IsNullOrWhiteSpace(ssid);
+                            }
+                            finally
+                            {
+                                Win32Native.WlanFreeMemory(connPtr);
+                            }
                         }
                     }
                 }
-            }
-            finally
-            {
-                Win32Native.WlanFreeMemory(listPtr);
+                finally
+                {
+                    Win32Native.WlanFreeMemory(listPtr);
+                }
             }
         }
         catch
@@ -1853,10 +1865,13 @@ internal sealed class SystemStatusService : IDisposable
     {
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
-        if (_wlanHandle != IntPtr.Zero)
+        lock (_wlanLock)
         {
-            Win32Native.WlanCloseHandle(_wlanHandle, IntPtr.Zero);
-            _wlanHandle = IntPtr.Zero;
+            if (_wlanHandle != IntPtr.Zero)
+            {
+                Win32Native.WlanCloseHandle(_wlanHandle, IntPtr.Zero);
+                _wlanHandle = IntPtr.Zero;
+            }
         }
         _audio.Dispose();
     }

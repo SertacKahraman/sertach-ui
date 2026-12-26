@@ -53,7 +53,7 @@
                                                         CornerRadius="9"
                                                         Background="{Binding Background, RelativeSource={RelativeSource AncestorType=Slider}}"
                                                         BorderThickness="1"
-                                                        BorderBrush="#2EFFFFFF">
+                                                        BorderBrush="{DynamicResource SliderThumbRingBrush}">
                                                     <Ellipse x:Name="InnerDot"
                                                              Width="10"
                                                              Height="10"

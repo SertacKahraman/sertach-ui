@@ -50,10 +50,12 @@ public partial class SettingsWindow
             BuildTaskbarGuardRow(),
             BuildAltTabRow(),
             BuildLauncherRow(),
+            BuildLauncherHotkeyRow(),
             BuildStartMenuRow(),
             BuildPhoneCompanionRow(),
             BuildClipboardHistoryRow(),
-            BuildClipboardWinVRow()));
+            BuildClipboardWinVRow(),
+            BuildClipboardHotkeyRow()));
 
         // Emergency Recovery
         AddSectionHeading(Loc.T("settings.recovery.section"));
@@ -269,6 +271,51 @@ public partial class SettingsWindow
             }));
     }
 
+    private FrameworkElement BuildLauncherHotkeyRow()
+    {
+        string current = _controller.PinnedStore.Settings.LauncherHotkey ?? "Alt+Space";
+        var options = new List<DropdownOption>
+        {
+            new("Alt+Space", "Alt + Space"),
+            new("Ctrl+Space", "Ctrl + Space"),
+            new("Ctrl+Shift+Space", "Ctrl + Shift + Space"),
+            new("Alt+Shift+Space", "Alt + Shift + Space"),
+        };
+        string label = options.FirstOrDefault(o => string.Equals(o.Key, current, StringComparison.OrdinalIgnoreCase))?.Label ?? "Alt + Space";
+        var dropdown = CreateDropdownButton(label, options, current, key =>
+        {
+            _controller.SetLauncherHotkey(key);
+            RefreshView();
+        });
+        return CreateSettingRow(
+            "\uE765",
+            Loc.T("settings.launcher.hotkeyTitle"),
+            Loc.T("settings.launcher.hotkeyDesc"),
+            dropdown);
+    }
+
+    private FrameworkElement BuildClipboardHotkeyRow()
+    {
+        string current = _controller.PinnedStore.Settings.ClipboardHotkey ?? "Win+V";
+        var options = new List<DropdownOption>
+        {
+            new("Win+V", "Win + V"),
+            new("Ctrl+Shift+V", "Ctrl + Shift + V"),
+            new("Alt+V", "Alt + V"),
+        };
+        string label = options.FirstOrDefault(o => string.Equals(o.Key, current, StringComparison.OrdinalIgnoreCase))?.Label ?? "Win + V";
+        var dropdown = CreateDropdownButton(label, options, current, key =>
+        {
+            _controller.SetClipboardHotkey(key);
+            RefreshView();
+        });
+        return CreateSettingRow(
+            "\uE765",
+            Loc.T("settings.clipboard.hotkeyTitle"),
+            Loc.T("settings.clipboard.hotkeyDesc"),
+            dropdown);
+    }
+
     private FrameworkElement BuildRecoveryRow()
     {
         var kbdPill = new Border
@@ -343,7 +390,10 @@ public partial class SettingsWindow
                 RefreshView();
             }));
         PageContentHost.Children.Add(new Border { Height = 8 });
-        PageContentHost.Children.Add(BuildPopupsFollowCursorRow());
+        PageContentHost.Children.Add(CreateSettingsGroup(
+            rowsHaveIcons: true,
+            BuildPopupsFollowCursorRow(),
+            BuildHideSecondaryTaskbarsRow()));
 
         // Layout Mode (Standard vs Inverted wireframes)
         AddSectionHeading(Loc.T("settings.layout.section"));
@@ -452,7 +502,9 @@ public partial class SettingsWindow
         PageContentHost.Children.Add(CreateSettingsGroup(
             rowsHaveIcons: true,
             BuildMagnificationRow(),
-            BuildWallpaperTintRow()));
+            BuildWallpaperTintRow(),
+            BuildAccentPresetsRow(),
+            BuildGlassOpacityRow()));
     }
 
     private FrameworkElement BuildMagnificationRow()
@@ -477,6 +529,145 @@ public partial class SettingsWindow
             {
                 _controller.SetPopupsFollowCursorMonitor(nextVal);
             }));
+    }
+
+    private FrameworkElement BuildHideSecondaryTaskbarsRow()
+    {
+        return CreateSettingRow(
+            "\uE7F8",
+            Loc.T("settings.monitor.hideSecondaryTitle"),
+            Loc.T("settings.monitor.hideSecondaryDesc"),
+            CreateToggleControl(_controller.PinnedStore.Settings.HideSecondaryTaskbars, nextVal =>
+            {
+                _controller.SetHideSecondaryTaskbars(nextVal);
+            }));
+    }
+
+    private FrameworkElement BuildAccentPresetsRow()
+    {
+        string currentHex = (_controller.PinnedStore.Settings.CustomAccentHex ?? string.Empty).Trim();
+        var presets = new (string Hex, string Label)[]
+        {
+            (string.Empty, Loc.T("settings.accent.auto")),
+            ("#38BDF8", "Sky"),
+            ("#3B82F6", "Cobalt"),
+            ("#8B5CF6", "Violet"),
+            ("#EC4899", "Rose"),
+            ("#F97316", "Amber"),
+            ("#10B981", "Emerald"),
+            ("#14B8A6", "Teal"),
+        };
+
+        var wrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (hex, label) in presets)
+        {
+            string hexCopy = hex;
+            bool selected = string.Equals(currentHex, hex, StringComparison.OrdinalIgnoreCase);
+            var ring = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Margin = new Thickness(4, 0, 0, 0),
+                Padding = new Thickness(2),
+                BorderThickness = new Thickness(selected ? 1.8 : 1),
+                BorderBrush = selected
+                    ? PrimaryBrush()
+                    : new SolidColorBrush(_isDark ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(38, 0, 0, 0)),
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = label,
+            };
+
+            if (string.IsNullOrEmpty(hex))
+            {
+                ring.Child = new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Background = new LinearGradientBrush(
+                        Color.FromRgb(56, 189, 248),
+                        Color.FromRgb(139, 92, 246),
+                        new System.Windows.Point(0, 0),
+                        new System.Windows.Point(1, 1)),
+                    Child = new TextBlock
+                    {
+                        Text = "A",
+                        FontFamily = UiFont,
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = System.Windows.Media.Brushes.White,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                };
+            }
+            else
+            {
+                var col = (Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
+                ring.Child = new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Background = new SolidColorBrush(col),
+                };
+            }
+
+            ring.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                _controller.SetCustomAccentHex(hexCopy);
+                RefreshView();
+            };
+            wrap.Children.Add(ring);
+        }
+
+        return CreateSettingRow(
+            "\uE790",
+            Loc.T("settings.accent.title"),
+            Loc.T("settings.accent.desc"),
+            wrap);
+    }
+
+    private FrameworkElement BuildGlassOpacityRow()
+    {
+        int initial = Math.Clamp(_controller.PinnedStore.Settings.GlassOpacity, 70, 100);
+        var host = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var valueLabel = new TextBlock
+        {
+            Text = $"{initial}%",
+            FontFamily = MonoFont,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = PrimaryBrush(),
+            Width = 38,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        var slider = new Slider
+        {
+            Minimum = 70,
+            Maximum = 100,
+            Value = initial,
+            TickFrequency = 5,
+            IsSnapToTickEnabled = true,
+            Width = 128,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        slider.ValueChanged += (_, e) =>
+        {
+            int val = (int)Math.Round(e.NewValue);
+            valueLabel.Text = $"{val}%";
+            _controller.SetGlassOpacity(val, save: false);
+        };
+        slider.LostMouseCapture += (_, _) => _controller.SetGlassOpacity((int)Math.Round(slider.Value), save: true);
+        slider.KeyUp += (_, _) => _controller.SetGlassOpacity((int)Math.Round(slider.Value), save: true);
+
+        host.Children.Add(valueLabel);
+        host.Children.Add(slider);
+        return CreateSettingRow(
+            "\uE706",
+            Loc.T("settings.glassOpacity.title"),
+            Loc.T("settings.glassOpacity.desc"),
+            host);
     }
 
     private FrameworkElement BuildWallpaperTintRow()
@@ -1096,7 +1287,7 @@ public partial class SettingsWindow
         });
         titleStack.Children.Add(new TextBlock
         {
-            Text = Loc.T("settings.about.heroSub", RuntimeInformation.FrameworkDescription),
+            Text = Loc.T("settings.about.heroSub", AppUpdateService.CurrentVersionText, RuntimeInformation.FrameworkDescription),
             FontFamily = UiFont,
             FontSize = 12,
             Foreground = SecondaryBrush(),
@@ -1256,10 +1447,12 @@ public partial class SettingsWindow
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.taskbar.title"), Loc.T("settings.taskbar.subtitle"), "taskbar görev çubuğu hide", BuildTaskbarGuardRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.altTab.title"), Loc.T("settings.altTab.subtitle"), "alt tab switcher window pencere değiştirici", BuildAltTabRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.launcher.title"), Loc.T("settings.launcher.subtitle"), "spotlight raycast search launcher arama alt space başlat", BuildLauncherRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.launcher.hotkeyTitle"), Loc.T("settings.launcher.hotkeyDesc"), "launcher hotkey shortcut kısayol alt ctrl space", BuildLauncherHotkeyRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.startMenu.title"), Loc.T("settings.startMenu.subtitle"), "start menu başlat menüsü windows win key", BuildStartMenuRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.phoneCompanion.title"), Loc.T("settings.phoneCompanion.subtitle"), "phone link telefon bağlantısı android iphone companion", BuildPhoneCompanionRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.clipboard.historyTitle"), Loc.T("settings.clipboard.historySubtitle"), "clipboard pano geçmiş history copy paste", BuildClipboardHistoryRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.clipboard.winVTitle"), Loc.T("settings.clipboard.winVSubtitle"), "clipboard win+v win v pano shortcut", BuildClipboardWinVRow),
+            new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.clipboard.hotkeyTitle"), Loc.T("settings.clipboard.hotkeyDesc"), "clipboard hotkey shortcut kısayol win+v ctrl+shift+v alt+v", BuildClipboardHotkeyRow),
             new(SettingsTab.General, Loc.T("settings.tab.general"), Loc.T("settings.recovery.title"), Loc.T("settings.recovery.subtitle"), "recovery exit restore kurtarma ctrl alt shift r", BuildRecoveryRow),
 
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.title"), Loc.T("settings.monitor.subtitle"), "monitor display screen ekran dpi", () =>
@@ -1284,7 +1477,10 @@ public partial class SettingsWindow
                     CreateButton(Loc.T("common.open"), ButtonVariant.Secondary, () => SelectTab((int)SettingsTab.Appearance)))),
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.magnification.title"), Loc.T("settings.magnification.subtitle"), "magnification zoom büyütme dock", BuildMagnificationRow),
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.wallpaperTint.title"), Loc.T("settings.wallpaperTint.desc"), "wallpaper palette tint color accent duvar kağıdı renk uyum", BuildWallpaperTintRow),
+            new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.accent.title"), Loc.T("settings.accent.desc"), "accent color preset vurgu renk sky cobalt violet rose amber emerald teal", BuildAccentPresetsRow),
+            new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.glassOpacity.title"), Loc.T("settings.glassOpacity.desc"), "glass opacity transparency cam saydamlık opaklık", BuildGlassOpacityRow),
             new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.followCursorTitle"), Loc.T("settings.monitor.followCursorDesc"), "monitor cursor follow multi display ekran imleç takip", BuildPopupsFollowCursorRow),
+            new(SettingsTab.Appearance, Loc.T("settings.tab.appearance"), Loc.T("settings.monitor.hideSecondaryTitle"), Loc.T("settings.monitor.hideSecondaryDesc"), "multi monitor secondary taskbar ikinci ekran görev çubuğu", BuildHideSecondaryTaskbarsRow),
 
             new(SettingsTab.DockDesktop, Loc.T("settings.tab.dockDesktop"), Loc.T("settings.dockMode.section"), Loc.T("settings.dockMode.intelliDesc"), "dock intellihide autohide always gizle", () =>
                 CreateSettingRow("\uE740", Loc.T("settings.dockMode.section"), Loc.T("settings.dockDesktop.subtitle"),

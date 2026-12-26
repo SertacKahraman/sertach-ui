@@ -153,14 +153,14 @@ public partial class FlyoutMenuWindow : Window
             {
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(6, 1.5, 6, 1.5),
-                Background = new SolidColorBrush(Color.FromArgb(38, 52, 211, 153)),
+                Background = new SolidColorBrush(Color.FromArgb(isDark ? (byte)38 : (byte)28, 16, 185, 129)),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                 Child = new TextBlock
                 {
                     Text = headerBadge,
                     FontSize = 10,
                     FontWeight = FontWeights.Medium,
-                    Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153)),
+                    Foreground = new SolidColorBrush(isDark ? Color.FromRgb(52, 211, 153) : Color.FromRgb(5, 150, 105)),
                 },
             };
             DockPanel.SetDock(badgeBorder, Dock.Right);
@@ -188,16 +188,21 @@ public partial class FlyoutMenuWindow : Window
         MonitorService.EnsureWindowOnTargetMonitor(this, mon);
         UpdateLayout();
 
-        double w = ActualWidth > 0 ? ActualWidth : 230;
-        double h = ActualHeight > 0 ? ActualHeight : 160;
+        const double shadowMargin = 16.0;
+        double w = ActualWidth > 0 ? ActualWidth : 230 + shadowMargin * 2;
+        double h = ActualHeight > 0 ? ActualHeight : 160 + shadowMargin * 2;
+        double visW = Math.Max(160, w - shadowMargin * 2);
+        double visH = Math.Max(80, h - shadowMargin * 2);
         double minX = mon.DipLeft + 10;
         double minY = mon.DipTop + 10;
 
-        double targetLeft = alignLeft ? anchorDipX : anchorDipX - w / 2.0;
-        Left = Math.Clamp(targetLeft, minX, Math.Max(minX, mon.DipRight - w - 10));
-        Top = openBelow
-            ? Math.Clamp(barEdgeDipY + 5, minY, Math.Max(minY, mon.DipBottom - h - 10))
-            : Math.Max(minY, barEdgeDipY - h - 8);
+        double targetLeft = alignLeft ? anchorDipX : anchorDipX - visW / 2.0;
+        double visLeft = Math.Clamp(targetLeft, minX, Math.Max(minX, mon.DipRight - visW - 10));
+        double visTop = openBelow
+            ? Math.Clamp(barEdgeDipY + 5, minY, Math.Max(minY, mon.DipBottom - visH - 10))
+            : Math.Max(minY, barEdgeDipY - visH - 8);
+        Left = visLeft - shadowMargin;
+        Top = visTop - shadowMargin;
 
         CardFrame.RenderTransformOrigin = openBelow
             ? new System.Windows.Point(0.5, 0.0)
@@ -238,7 +243,7 @@ public partial class FlyoutMenuWindow : Window
     private Button BuildMenuItemButton(FlyoutMenuAction item, bool isDark)
     {
         var fg = item.IsDanger
-            ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+            ? new SolidColorBrush(isDark ? Color.FromRgb(251, 113, 133) : Color.FromRgb(225, 29, 72))
             : new SolidColorBrush(isDark ? Color.FromArgb(238, 255, 255, 255) : Color.FromArgb(232, 15, 23, 42));
 
         var hoverBg = item.IsDanger

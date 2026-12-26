@@ -208,10 +208,12 @@ public partial class OnboardingWindow : Window
 
     private void ApplyTheme()
     {
-        string themeSetting = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        _isDark = !string.Equals(themeSetting, "light", StringComparison.OrdinalIgnoreCase);
+        _isDark = _controller.ResolveEffectiveDarkTheme();
 
         ShellSurface.FlowDirection = Loc.IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        ShellShadowBorder.Background = new SolidColorBrush(_isDark
+            ? Color.FromArgb(0xE6, 0x0E, 0x10, 0x15)
+            : Color.FromArgb(0xF6, 0xF3, 0xF4, 0xF7));
 
         if (_controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad))
         {

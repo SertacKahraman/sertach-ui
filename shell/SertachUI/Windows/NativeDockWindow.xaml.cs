@@ -115,6 +115,8 @@ public partial class NativeDockWindow : Window
     private readonly Dictionary<string, BitmapImage> _iconCache = new(StringComparer.Ordinal);
     private readonly Queue<string> _iconCacheOrder = new();
     private readonly List<DockSlot> _slots = new();
+    private readonly List<Border> _flashingDots = new();
+    private bool _flashingPaused;
 
     private IntPtr _hwnd;
     private uint _shellHookMsg;
@@ -217,7 +219,11 @@ public partial class NativeDockWindow : Window
                 RefreshDock(force: true);
             },
             () => _appBarManager.UpdatePosition(force: true),
-            hide => _appBarManager.SetFullscreenAutoHide(hide, restoreVisible: !_controller.IsDockHidden),
+            hide =>
+            {
+                _appBarManager.SetFullscreenAutoHide(hide, restoreVisible: !_controller.IsDockHidden);
+                UpdateFlashingAnimations(paused: hide || _controller.IsDockHidden);
+            },
             visible => _appBarManager.SetVisibility(visible),
             res => _appBarManager.SetWorkAreaReservation(res),
             ApplyInvertedLayout,
@@ -262,6 +268,7 @@ public partial class NativeDockWindow : Window
             var fade = new DoubleAnimation(targetOpacity, TimeSpan.FromMilliseconds(160)) { EasingFunction = EaseOut };
             DockSlideTransform.BeginAnimation(TranslateTransform.YProperty, slide);
             DockPill.BeginAnimation(OpacityProperty, fade);
+            UpdateFlashingAnimations(paused: nextHidden || _controller.IsFullscreen);
         }
 
         // Update pill edge alignment, size & surface style
@@ -378,6 +385,7 @@ public partial class NativeDockWindow : Window
         int prevHovered = IsMouseOver ? _hoveredVisualIndex : -1;
         DockItemsPanel.Children.Clear();
         _slots.Clear();
+        _flashingDots.Clear();
         _insertAfterIndicator = null;
         _hoveredVisualIndex = -1;
 
@@ -841,7 +849,7 @@ public partial class NativeDockWindow : Window
         target.BeginAnimation(prop, anim);
     }
 
-    private static UIElement BuildRunningIndicators(DockAppDto app, bool inverted, bool isDark, double indicatorOffset)
+    private UIElement BuildRunningIndicators(DockAppDto app, bool inverted, bool isDark, double indicatorOffset)
     {
         int count = Math.Clamp(app.WindowCount > 0 ? app.WindowCount : 1, 1, 4);
         bool singleFocused = app.Focused && count == 1;
@@ -879,18 +887,45 @@ public partial class NativeDockWindow : Window
             };
             if (isFlashing)
             {
-                var pulse = new DoubleAnimation(0.50, 1.0, TimeSpan.FromMilliseconds(650))
+                _flashingDots.Add(dot);
+                if (!_flashingPaused)
                 {
-                    AutoReverse = true,
-                    RepeatBehavior = RepeatBehavior.Forever,
-                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-                };
-                Timeline.SetDesiredFrameRate(pulse, 30);
-                dot.BeginAnimation(OpacityProperty, pulse);
+                    StartFlashingAnimation(dot);
+                }
             }
             row.Children.Add(dot);
         }
         return row;
+    }
+
+    private static void StartFlashingAnimation(Border dot)
+    {
+        var pulse = new DoubleAnimation(0.50, 1.0, TimeSpan.FromMilliseconds(650))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        Timeline.SetDesiredFrameRate(pulse, 30);
+        dot.BeginAnimation(OpacityProperty, pulse);
+    }
+
+    private void UpdateFlashingAnimations(bool paused)
+    {
+        if (_flashingPaused == paused) return;
+        _flashingPaused = paused;
+        foreach (var dot in _flashingDots)
+        {
+            if (paused)
+            {
+                dot.BeginAnimation(OpacityProperty, null);
+                dot.Opacity = 1.0;
+            }
+            else
+            {
+                StartFlashingAnimation(dot);
+            }
+        }
     }
 
     private static UIElement BuildWindowsStartIcon(double size)

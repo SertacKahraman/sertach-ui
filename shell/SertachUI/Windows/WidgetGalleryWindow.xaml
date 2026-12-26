@@ -413,40 +413,45 @@
                             </ScrollViewer>
 
                             <!-- Floating Bottom-Center Warning Toast -->
-                            <Border x:Name="FullWarningBadge"
-                                    Grid.Row="1"
-                                    Visibility="Collapsed"
-                                    Opacity="0"
-                                    IsHitTestVisible="False"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Bottom"
-                                    Margin="0,0,0,18"
-                                    CornerRadius="12"
-                                    Background="#E83B121B"
-                                    BorderBrush="#88FB7185"
-                                    BorderThickness="1"
-                                    Padding="14,8,14,8">
-                                <Border.RenderTransform>
+                            <Grid x:Name="FullWarningBadge"
+                                  Grid.Row="1"
+                                  Visibility="Collapsed"
+                                  Opacity="0"
+                                  IsHitTestVisible="False"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Bottom"
+                                  Margin="0,0,0,18">
+                                <Grid.RenderTransform>
                                     <TranslateTransform x:Name="WarningSlide" Y="16" />
-                                </Border.RenderTransform>
-                                <Border.Effect>
-                                    <DropShadowEffect BlurRadius="18" ShadowDepth="6" Direction="270" Opacity="0.40" Color="Black" />
-                                </Border.Effect>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="&#xE7BA;"
-                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                               FontSize="12.5"
-                                               Foreground="#FDA4AF"
-                                               VerticalAlignment="Center"
-                                               Margin="0,0,8,0" />
-                                    <TextBlock x:Name="FullWarningText"
-                                               FontFamily="Segoe UI Variable Text, Segoe UI"
-                                               FontSize="11.8"
-                                               FontWeight="Medium"
-                                               Foreground="#FFE4E6"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Border>
+                                </Grid.RenderTransform>
+                                <Border CornerRadius="12"
+                                        Background="#E83B121B"
+                                        IsHitTestVisible="False">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="18" ShadowDepth="6" Direction="270" Opacity="0.40" Color="Black" />
+                                    </Border.Effect>
+                                </Border>
+                                <Border CornerRadius="12"
+                                        Background="#E83B121B"
+                                        BorderBrush="#88FB7185"
+                                        BorderThickness="1"
+                                        Padding="14,8,14,8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE7BA;"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                   FontSize="12.5"
+                                                   Foreground="#FDA4AF"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0" />
+                                        <TextBlock x:Name="FullWarningText"
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="11.8"
+                                                   FontWeight="Medium"
+                                                   Foreground="#FFE4E6"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
                         </Grid>
                     </Grid>
                 </Grid>

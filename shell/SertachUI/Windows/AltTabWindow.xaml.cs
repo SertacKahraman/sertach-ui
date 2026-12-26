@@ -555,8 +555,8 @@ public partial class AltTabWindow : Window
 
     private void ApplyTheme()
     {
-        string themeSetting = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        _isDark = !string.Equals(themeSetting, "light", StringComparison.OrdinalIgnoreCase);
+        _isDark = _controller.ResolveEffectiveDarkTheme();
+        Resources["AltTabClearHoverBrush"] = new SolidColorBrush(_isDark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1E, 0x00, 0x00, 0x00));
 
         var p = Palette;
         GlassBackdropPath.Fill = _controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad)

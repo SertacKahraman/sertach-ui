@@ -1,5 +1,7 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows.Threading;
 using SertachUI.Native;
 
@@ -13,6 +15,12 @@ namespace SertachUI.Services;
 /// </summary>
 internal sealed class TaskbarGuard : IDisposable
 {
+    private static readonly object _stateLock = new();
+    private static readonly string StateFilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "sertachUI",
+        "taskbar-state.json");
+
     private static uint? _savedOriginalState;
     private static readonly Dictionary<IntPtr, long> _savedOriginalExStyles = new();
 
@@ -23,34 +31,90 @@ internal sealed class TaskbarGuard : IDisposable
     private uint _hookedTrayPid;
     private bool _disposed;
 
+    private sealed record PersistedTaskbarState(uint OriginalAppBarState);
+
     public bool IsTaskbarHidden { get; private set; }
+    public bool HideSecondaryTaskbars { get; private set; } = true;
+
+    public void SetHideSecondaryTaskbars(bool hide)
+    {
+        if (HideSecondaryTaskbars == hide) return;
+        HideSecondaryTaskbars = hide;
+        if (IsTaskbarHidden)
+        {
+            ApplySecondaryTaskbarVisibility(show: !hide);
+        }
+    }
 
     public TaskbarGuard()
     {
         _showHookCallback = OnTrayShowEvent;
         _explorerWatchdogTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(4000),
+            Interval = TimeSpan.FromMilliseconds(8000),
         };
         _explorerWatchdogTimer.Tick += (_, _) =>
         {
             if (!IsTaskbarHidden || _disposed) return;
 
             IntPtr primary = Win32Native.FindWindow("Shell_TrayWnd", null);
-            if (primary != IntPtr.Zero && primary != _hookedTrayHwnd)
+            bool explorerRestarted = primary != IntPtr.Zero && primary != _hookedTrayHwnd;
+            if (explorerRestarted)
             {
                 // Explorer restarted and created a new taskbar HWND -> re-hook and hide immediately
                 InstallShowHook(primary);
             }
-            ApplyTaskbarVisibility(show: false);
+            if (explorerRestarted || (primary != IntPtr.Zero && Win32Native.IsWindowVisible(primary)))
+            {
+                ApplyTaskbarVisibility(show: false, includeSecondary: HideSecondaryTaskbars);
+            }
         };
+    }
+
+    private static uint? TryLoadPersistedState()
+    {
+        try
+        {
+            if (!File.Exists(StateFilePath)) return null;
+            var parsed = JsonSerializer.Deserialize<PersistedTaskbarState>(File.ReadAllText(StateFilePath));
+            return parsed?.OriginalAppBarState;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void SavePersistedState(uint originalState)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(StateFilePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (!File.Exists(StateFilePath))
+            {
+                string tmp = StateFilePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(new PersistedTaskbarState(originalState)));
+                File.Move(tmp, StateFilePath, overwrite: true);
+            }
+        }
+        catch { }
+    }
+
+    private static void DeletePersistedState()
+    {
+        try
+        {
+            if (File.Exists(StateFilePath)) File.Delete(StateFilePath);
+        }
+        catch { }
     }
 
     public void HideTaskbar()
     {
         IsTaskbarHidden = true;
         SetWindowsTaskbarAutoHide(enable: true);
-        ApplyTaskbarVisibility(show: false);
+        ApplyTaskbarVisibility(show: false, includeSecondary: HideSecondaryTaskbars);
 
         IntPtr primary = Win32Native.FindWindow("Shell_TrayWnd", null);
         if (primary != IntPtr.Zero)
@@ -66,7 +130,7 @@ internal sealed class TaskbarGuard : IDisposable
         _explorerWatchdogTimer.Stop();
         RemoveShowHook();
         SetWindowsTaskbarAutoHide(enable: false);
-        ApplyTaskbarVisibility(show: true);
+        ApplyTaskbarVisibility(show: true, includeSecondary: true);
     }
 
     public bool ToggleTaskbar()
@@ -85,7 +149,7 @@ internal sealed class TaskbarGuard : IDisposable
     public static void ForceRestoreImmediate()
     {
         SetWindowsTaskbarAutoHide(enable: false);
-        ApplyTaskbarVisibility(show: true);
+        ApplyTaskbarVisibility(show: true, includeSecondary: true);
     }
 
     private void InstallShowHook(IntPtr primaryTray)
@@ -138,7 +202,7 @@ internal sealed class TaskbarGuard : IDisposable
         Win32Native.GetClassName(hwnd, cls, cls.Capacity);
         string name = cls.ToString();
         if (name.Equals("Shell_TrayWnd", StringComparison.Ordinal)
-            || name.Equals("Shell_SecondaryTrayWnd", StringComparison.Ordinal))
+            || (HideSecondaryTaskbars && name.Equals("Shell_SecondaryTrayWnd", StringComparison.Ordinal)))
         {
             HideSingleTaskbar(hwnd);
         }
@@ -163,22 +227,45 @@ internal sealed class TaskbarGuard : IDisposable
 
         if (enable)
         {
-            if (_savedOriginalState == null)
+            uint targetOriginal;
+            lock (_stateLock)
             {
-                _savedOriginalState = Win32Native.SHAppBarMessage(Win32Native.ABM_GETSTATE, ref data);
+                if (_savedOriginalState == null)
+                {
+                    uint? persisted = TryLoadPersistedState();
+                    if (persisted.HasValue)
+                    {
+                        _savedOriginalState = persisted.Value;
+                    }
+                    else
+                    {
+                        _savedOriginalState = Win32Native.SHAppBarMessage(Win32Native.ABM_GETSTATE, ref data);
+                        SavePersistedState(_savedOriginalState.Value);
+                    }
+                }
+                targetOriginal = _savedOriginalState.Value;
             }
-            data.lParam = new IntPtr((long)(_savedOriginalState.Value | Win32Native.ABS_AUTOHIDE));
+            data.lParam = new IntPtr((long)(targetOriginal | Win32Native.ABS_AUTOHIDE));
             Win32Native.SHAppBarMessage(Win32Native.ABM_SETSTATE, ref data);
         }
-        else if (_savedOriginalState != null)
+        else
         {
-            data.lParam = new IntPtr((long)_savedOriginalState.Value);
-            Win32Native.SHAppBarMessage(Win32Native.ABM_SETSTATE, ref data);
-            _savedOriginalState = null;
+            uint? toRestore;
+            lock (_stateLock)
+            {
+                toRestore = _savedOriginalState ?? TryLoadPersistedState();
+                _savedOriginalState = null;
+            }
+            if (toRestore != null)
+            {
+                data.lParam = new IntPtr((long)toRestore.Value);
+                Win32Native.SHAppBarMessage(Win32Native.ABM_SETSTATE, ref data);
+            }
+            DeletePersistedState();
         }
     }
 
-    private static void ApplyTaskbarVisibility(bool show)
+    private static void ApplyTaskbarVisibility(bool show, bool includeSecondary = true)
     {
         IntPtr primary = Win32Native.FindWindow("Shell_TrayWnd", null);
         if (primary != IntPtr.Zero)
@@ -187,14 +274,9 @@ internal sealed class TaskbarGuard : IDisposable
             else HideSingleTaskbar(primary);
         }
 
-        // Also handle secondary monitor taskbars
-        IntPtr secondary = IntPtr.Zero;
-        while (true)
+        if (includeSecondary)
         {
-            secondary = Win32Native.FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null);
-            if (secondary == IntPtr.Zero) break;
-            if (show) RestoreSingleTaskbar(secondary);
-            else HideSingleTaskbar(secondary);
+            ApplySecondaryTaskbarVisibility(show);
         }
 
         if (show)
@@ -203,12 +285,28 @@ internal sealed class TaskbarGuard : IDisposable
         }
     }
 
+    private static void ApplySecondaryTaskbarVisibility(bool show)
+    {
+        IntPtr secondary = IntPtr.Zero;
+        while (true)
+        {
+            secondary = Win32Native.FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null);
+            if (secondary == IntPtr.Zero) break;
+            if (show) RestoreSingleTaskbar(secondary);
+            else HideSingleTaskbar(secondary);
+        }
+    }
+
     private static void MakeOverflowInvisible(IntPtr hwnd)
     {
         long currentEx = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
-        if (!_savedOriginalExStyles.ContainsKey(hwnd))
+        long baseline = currentEx & ~(long)(Win32Native.WS_EX_LAYERED | Win32Native.WS_EX_TRANSPARENT);
+        lock (_stateLock)
         {
-            _savedOriginalExStyles[hwnd] = currentEx;
+            if (!_savedOriginalExStyles.ContainsKey(hwnd))
+            {
+                _savedOriginalExStyles[hwnd] = baseline;
+            }
         }
 
         long hiddenEx = currentEx | Win32Native.WS_EX_LAYERED | Win32Native.WS_EX_TRANSPARENT;
@@ -236,10 +334,20 @@ internal sealed class TaskbarGuard : IDisposable
                 Win32Native.SetLayeredWindowAttributes(hwnd, 0, 255, Win32Native.LWA_ALPHA);
             }
 
-            if (_savedOriginalExStyles.TryGetValue(hwnd, out long originalEx))
+            long? originalEx = null;
+            lock (_stateLock)
             {
-                Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(originalEx));
-                _savedOriginalExStyles.Remove(hwnd);
+                if (_savedOriginalExStyles.TryGetValue(hwnd, out long saved))
+                {
+                    originalEx = saved;
+                    _savedOriginalExStyles.Remove(hwnd);
+                }
+            }
+
+            if (originalEx.HasValue)
+            {
+                long cleanedOriginal = originalEx.Value & ~(long)(Win32Native.WS_EX_TRANSPARENT | Win32Native.WS_EX_LAYERED);
+                Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(cleanedOriginal));
             }
             else
             {
@@ -256,9 +364,13 @@ internal sealed class TaskbarGuard : IDisposable
     private static void HideSingleTaskbar(IntPtr hwnd)
     {
         long currentEx = Win32Native.GetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE).ToInt64();
-        if (!_savedOriginalExStyles.ContainsKey(hwnd))
+        long baseline = currentEx & ~(long)(Win32Native.WS_EX_LAYERED | Win32Native.WS_EX_TRANSPARENT);
+        lock (_stateLock)
         {
-            _savedOriginalExStyles[hwnd] = currentEx;
+            if (!_savedOriginalExStyles.ContainsKey(hwnd))
+            {
+                _savedOriginalExStyles[hwnd] = baseline;
+            }
         }
 
         long hiddenEx = currentEx | Win32Native.WS_EX_LAYERED | Win32Native.WS_EX_TRANSPARENT;
@@ -284,10 +396,20 @@ internal sealed class TaskbarGuard : IDisposable
             Win32Native.SetLayeredWindowAttributes(hwnd, 0, 255, Win32Native.LWA_ALPHA);
         }
 
-        if (_savedOriginalExStyles.TryGetValue(hwnd, out long originalEx))
+        long? originalEx = null;
+        lock (_stateLock)
         {
-            Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(originalEx));
-            _savedOriginalExStyles.Remove(hwnd);
+            if (_savedOriginalExStyles.TryGetValue(hwnd, out long saved))
+            {
+                originalEx = saved;
+                _savedOriginalExStyles.Remove(hwnd);
+            }
+        }
+
+        if (originalEx.HasValue)
+        {
+            long cleanedOriginal = originalEx.Value & ~(long)(Win32Native.WS_EX_TRANSPARENT | Win32Native.WS_EX_LAYERED);
+            Win32Native.SetWindowLongPtr(hwnd, Win32Native.GWL_EXSTYLE, new IntPtr(cleanedOriginal));
         }
         else
         {

@@ -155,7 +155,6 @@ internal sealed class IslandEventMonitor : IDisposable
         NetworkChange.NetworkAddressChanged += OnNetworkEvent;
 
         SyncDynamicHooks();
-        StartBrightnessEventThread();
         ShellLogger.Info("IslandEventMonitor started (event-driven, 0 idle polling).");
     }
 
@@ -197,6 +196,20 @@ internal sealed class IslandEventMonitor : IDisposable
         {
             Win32Native.UnhookWindowsHookEx(_capsHook);
             _capsHook = IntPtr.Zero;
+        }
+
+        // Brightness WMI watcher: only run when brightness HUD is enabled
+        bool wantBrightness = masterOn && _settings.IslandHudVolumeBrightness;
+        if (wantBrightness)
+        {
+            if (_brightnessThread == null || !_brightnessThread.IsAlive)
+            {
+                StartBrightnessEventThread();
+            }
+        }
+        else
+        {
+            _stopBrightnessThread = true;
         }
     }
 
@@ -373,8 +386,8 @@ internal sealed class IslandEventMonitor : IDisposable
                 object? prop = null;
                 try
                 {
-                    // Blocks in kernel wait with 0% CPU until brightness changes or 1200ms timeout for clean shutdown
-                    evt = ((dynamic)eventSource).NextEvent(1200);
+                    // Blocks in kernel wait with 0% CPU until brightness changes or 30s timeout for clean shutdown
+                    evt = ((dynamic)eventSource).NextEvent(30000);
                     props = ((dynamic)evt).Properties_;
                     prop = ((dynamic)props).Item("Brightness");
                     int nextLevel = Math.Clamp(Convert.ToInt32(((dynamic)prop).Value), 0, 100);

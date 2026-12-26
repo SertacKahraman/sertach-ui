@@ -10,11 +10,20 @@ internal static class ShellLogger
         "sertachUI",
         "sertachui.log");
 
+    public static string PrevLogFilePath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "sertachUI",
+        "sertachui.prev.log");
+
     public static void Reset()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
+            if (File.Exists(LogFilePath))
+            {
+                try { File.Move(LogFilePath, PrevLogFilePath, overwrite: true); } catch { }
+            }
             File.WriteAllText(LogFilePath, $"=== Sertach UI started at {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} (PID {Environment.ProcessId}) ==={Environment.NewLine}");
         }
         catch

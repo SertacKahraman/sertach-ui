@@ -9,6 +9,7 @@
         Topmost="True"
         SizeToContent="WidthAndHeight">
     <Grid x:Name="CardFrame"
+          Margin="16"
           RenderTransformOrigin="0.5,1">
         <Grid.RenderTransform>
             <TransformGroup>

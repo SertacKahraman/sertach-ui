@@ -40,6 +40,8 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
     private readonly Grid _notesPane;
     private readonly TextBlock _notesPlaceholder;
     private readonly TextBox _notesBox;
+    private readonly System.Windows.Threading.DispatcherTimer _notesSaveTimer;
+    private bool _notesDirty;
     private string _tab = "tasks";
 
     public TasksNotesWidgetView(WidgetDataStore store, bool isPreview)
@@ -201,15 +203,23 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
             Tag = NoDragTag,
         };
         ApplySlimScrollbarStyle(_notesBox, dark: true);
+        _notesSaveTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, _notesBox.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(400),
+        };
+        _notesSaveTimer.Tick += (_, _) => FlushPendingNoteSave();
         _notesBox.TextChanged += (_, _) =>
         {
             _notesPlaceholder.Visibility = string.IsNullOrEmpty(_notesBox.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (!_isPreview)
             {
                 _store.Data.QuickNote = _notesBox.Text;
-                _store.Save();
+                _notesDirty = true;
+                _notesSaveTimer.Stop();
+                _notesSaveTimer.Start();
             }
         };
+        _notesBox.LostFocus += (_, _) => FlushPendingNoteSave();
         _notesPane.Children.Add(_notesPlaceholder);
         _notesPane.Children.Add(_notesBox);
         Grid.SetRow(_notesPane, 1);
@@ -343,6 +353,18 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
         _countText.Text = rem.ToString();
     }
 
+    private void FlushPendingNoteSave()
+    {
+        _notesSaveTimer.Stop();
+        if (_notesDirty && !_isPreview)
+        {
+            _notesDirty = false;
+            _store.Save();
+        }
+    }
+
+    public override void Dispose() => FlushPendingNoteSave();
+
     public override void OnLocaleOrSettingsUpdated()
     {
         ((TextBlock)_tasksTabBtn.Content).Text = Loc.T("widgets.tasksTab");
@@ -358,10 +380,16 @@ internal sealed class TasksNotesWidgetView : BaseWidgetView
 internal sealed class StickyNoteWidgetView : BaseWidgetView
 {
     public override string WidgetId => "sticky-note";
+    private readonly WidgetDataStore _store;
+    private readonly bool _isPreview;
     private readonly TextBlock _placeholder;
+    private readonly System.Windows.Threading.DispatcherTimer _saveTimer;
+    private bool _dirty;
 
     public StickyNoteWidgetView(WidgetDataStore store, bool isPreview)
     {
+        _store = store;
+        _isPreview = isPreview;
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -405,15 +433,23 @@ internal sealed class StickyNoteWidgetView : BaseWidgetView
             Tag = NoDragTag,
         };
         ApplySlimScrollbarStyle(tb, dark: false);
+        _saveTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, tb.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(400),
+        };
+        _saveTimer.Tick += (_, _) => FlushPendingSave();
         tb.TextChanged += (_, _) =>
         {
             _placeholder.Visibility = string.IsNullOrEmpty(tb.Text) ? Visibility.Visible : Visibility.Collapsed;
             if (!isPreview)
             {
                 store.Data.StickyNote = tb.Text;
-                store.Save();
+                _dirty = true;
+                _saveTimer.Stop();
+                _saveTimer.Start();
             }
         };
+        tb.LostFocus += (_, _) => FlushPendingSave();
         bodyHost.Children.Add(_placeholder);
         bodyHost.Children.Add(tb);
         Grid.SetRow(bodyHost, 1);
@@ -424,6 +460,18 @@ internal sealed class StickyNoteWidgetView : BaseWidgetView
         card.Child = root;
         Root = card;
     }
+
+    private void FlushPendingSave()
+    {
+        _saveTimer.Stop();
+        if (_dirty && !_isPreview)
+        {
+            _dirty = false;
+            _store.Save();
+        }
+    }
+
+    public override void Dispose() => FlushPendingSave();
 
     public override void OnLocaleOrSettingsUpdated() =>
         _placeholder.Text = Loc.T("widgets.notesPlaceholder");
@@ -445,6 +493,7 @@ internal sealed class TimerWidgetView : BaseWidgetView
     private readonly Line[] _ticks = new Line[Segments];
     private readonly TextBlock _clockText;
     private readonly Grid _controlsRow;
+    private readonly List<(int Mins, TextBlock Unit)> _presetUnitLabels = new();
     private TimerActivitySnapshot _lastSnap = new(false, false, false, 0, 0, "");
 
     public TimerWidgetView(ShellController controller, TimerActivitySnapshot initial, bool isPreview)
@@ -457,12 +506,17 @@ internal sealed class TimerWidgetView : BaseWidgetView
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var head = new Grid { Margin = new Thickness(2, 1, 2, 0) };
-        var lt = new StackPanel { Orientation = Orientation.Horizontal };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var lt = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
         lt.Children.Add(new TextBlock { Text = "\uE916", FontFamily = FluentIconFont, FontSize = 11.5, Foreground = Solid("#FF9F0A"), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
-        _title = new TextBlock { Text = Loc.T("timer.title"), FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(230, 255, 255, 255) };
+        _title = new TextBlock { Text = Loc.T("timer.title"), FontFamily = UiFont, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(230, 255, 255, 255), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 82 };
         lt.Children.Add(_title);
-        _status = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 64, TextTrimming = TextTrimming.CharacterEllipsis };
+        _status = new TextBlock { FontFamily = UiFont, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 56, TextTrimming = TextTrimming.CharacterEllipsis };
         _runningDot = new Ellipse { Width = 6, Height = 6, Fill = Solid("#FF9F0A"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        Grid.SetColumn(lt, 0);
+        Grid.SetColumn(_status, 1);
+        Grid.SetColumn(_runningDot, 1);
         head.Children.Add(lt);
         head.Children.Add(_status);
         head.Children.Add(_runningDot);
@@ -476,7 +530,9 @@ internal sealed class TimerWidgetView : BaseWidgetView
             int m = mins;
             var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(EnableTabularNums(new TextBlock { Text = m.ToString(), FontFamily = DisplayFont, FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center }));
-            sp.Children.Add(new TextBlock { Text = Loc.T("timer.minShort", m).Replace(m.ToString(), "").Trim() is { Length: > 0 } u ? u : "m", FontFamily = UiFont, FontSize = 9.2, Foreground = SolidAlpha(122, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Center });
+            var unitTb = new TextBlock { Text = Loc.T("timer.minShort", m).Replace(m.ToString(), "").Trim() is { Length: > 0 } u ? u : "m", FontFamily = UiFont, FontSize = 9.2, Foreground = SolidAlpha(122, 255, 255, 255), HorizontalAlignment = HorizontalAlignment.Center };
+            _presetUnitLabels.Add((m, unitTb));
+            sp.Children.Add(unitTb);
             var btn = CreatePlainButton(sp, () =>
             {
                 if (!_isPreview) _controller.IslandTimer.Start(TimeSpan.FromMinutes(m));
@@ -605,6 +661,10 @@ internal sealed class TimerWidgetView : BaseWidgetView
     public override void OnLocaleOrSettingsUpdated()
     {
         _title.Text = Loc.T("timer.title");
+        foreach (var (m, tb) in _presetUnitLabels)
+        {
+            tb.Text = Loc.T("timer.minShort", m).Replace(m.ToString(), "").Trim() is { Length: > 0 } u ? u : "m";
+        }
         OnTimerUpdated(_lastSnap);
     }
 }
@@ -859,6 +919,11 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
 
     private void ApplyOp(string? nextOp)
     {
+        if (_resetNext && nextOp != null)
+        {
+            _op = nextOp;
+            return;
+        }
         double cur = double.TryParse(_text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
         double res = cur;
         if (_acc.HasValue && _op != null)
@@ -873,7 +938,7 @@ internal sealed class CalculatorWidgetView : BaseWidgetView
             };
             res = Math.Round(res * 1e6) / 1e6;
             string s = res.ToString(CultureInfo.InvariantCulture);
-            _text = s.Length > 9 ? s[..9] : s;
+            _text = s.Length > 9 ? res.ToString("G7", CultureInfo.InvariantCulture) : s;
         }
         _acc = nextOp != null ? res : null;
         _op = nextOp;
@@ -964,6 +1029,7 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
     private void Render(CurrencyRatesCache cache)
     {
         string target = string.IsNullOrWhiteSpace(_store.Data.CurrencyTarget) ? "TRY" : _store.Data.CurrencyTarget;
+        bool targetMatches = string.Equals(cache.Target, target, StringComparison.OrdinalIgnoreCase);
         _targetText.Text = target;
         _rowsGrid.Children.Clear();
 
@@ -971,11 +1037,11 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
         for (int i = 0; i < display.Count; i++)
         {
             string code = display[i];
-            var s = cache.Series.TryGetValue(code, out var found) ? found : new CurrencyTickerSeries();
+            var s = targetMatches && cache.Series.TryGetValue(code, out var found) ? found : new CurrencyTickerSeries();
             bool pos = s.DeltaPct >= 0;
-            var lineBrush = pos ? Solid("#30D158") : Solid("#FF453A");
-            var pillBg = pos ? Solid("#163322") : Solid("#3B161E");
-            var pillFg = pos ? Solid("#4ADE80") : Solid("#FB7185");
+            var lineBrush = !targetMatches ? SolidAlpha(72, 255, 255, 255) : (pos ? Solid("#30D158") : Solid("#FF453A"));
+            var pillBg = !targetMatches ? SolidAlpha(28, 255, 255, 255) : (pos ? Solid("#163322") : Solid("#3B161E"));
+            var pillFg = !targetMatches ? SolidAlpha(150, 255, 255, 255) : (pos ? Solid("#4ADE80") : Solid("#FB7185"));
 
             var row = new Grid { Margin = new Thickness(0, 1, 0, 1), VerticalAlignment = VerticalAlignment.Center };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
@@ -986,14 +1052,16 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
             Grid.SetColumn(sym, 0);
             row.Children.Add(sym);
 
-            var chart = BuildMiniChart(s.History, lineBrush);
+            var chart = BuildMiniChart(targetMatches ? s.History : Array.Empty<double>(), lineBrush);
             Grid.SetColumn(chart, 1);
             row.Children.Add(chart);
 
             var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             right.Children.Add(EnableTabularNums(new TextBlock
             {
-                Text = s.Rate >= 10 ? s.Rate.ToString("0.00", CultureInfo.InvariantCulture) : s.Rate.ToString("0.000", CultureInfo.InvariantCulture),
+                Text = !targetMatches || s.Rate <= 0
+                    ? "—"
+                    : (s.Rate >= 10 ? s.Rate.ToString("0.00", CultureInfo.InvariantCulture) : s.Rate.ToString("0.000", CultureInfo.InvariantCulture)),
                 FontFamily = DisplayFont,
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
@@ -1009,7 +1077,7 @@ internal sealed class CurrencyWidgetView : BaseWidgetView
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Child = EnableTabularNums(new TextBlock
                 {
-                    Text = $"{(pos ? "+" : "")}{s.DeltaPct:0.00}%",
+                    Text = !targetMatches ? "—" : $"{(pos ? "+" : "")}{s.DeltaPct:0.00}%",
                     FontFamily = UiFont,
                     FontSize = 8.5,
                     FontWeight = FontWeights.Bold,

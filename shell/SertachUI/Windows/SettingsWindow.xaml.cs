@@ -215,13 +215,7 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private bool ResolveWindowDarkTheme()
-    {
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        if (theme.Equals("light", StringComparison.OrdinalIgnoreCase)) return false;
-        if (theme.Equals("dark", StringComparison.OrdinalIgnoreCase)) return true;
-        return !SystemStatusService.ReadSystemUsesLightTheme();
-    }
+    private bool ResolveWindowDarkTheme() => _controller.ResolveEffectiveDarkTheme();
 
     private void ResolveSystemAccentColors()
     {
@@ -330,8 +324,8 @@ public partial class SettingsWindow : Window
         UpdateSearchBoxVisuals();
 
         // Floating toast styling
-        ToastBanner.Background = new SolidColorBrush(_isDark ? Color.FromArgb(245, 44, 46, 54) : Color.FromArgb(248, 255, 255, 255));
-        ToastBanner.BorderBrush = SurfaceBorderBrush();
+        ToastPillBorder.Background = new SolidColorBrush(_isDark ? Color.FromArgb(245, 44, 46, 54) : Color.FromArgb(248, 255, 255, 255));
+        ToastPillBorder.BorderBrush = SurfaceBorderBrush();
         ToastGlyph.Foreground = AccentBrush();
         ToastText.Foreground = PrimaryBrush();
     }

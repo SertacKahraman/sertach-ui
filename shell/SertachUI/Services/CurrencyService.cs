@@ -67,9 +67,15 @@ internal sealed class CurrencyService
 
     public Task ForceRefreshAsync(string targetCurrency) => FetchRatesAsync(targetCurrency);
 
+    private string? _pendingTarget;
+
     private async Task FetchRatesAsync(string targetCurrency)
     {
-        if (_inFlight) return;
+        if (_inFlight)
+        {
+            _pendingTarget = targetCurrency;
+            return;
+        }
         _inFlight = true;
         string cur = string.IsNullOrWhiteSpace(targetCurrency) ? "TRY" : targetCurrency.ToUpperInvariant();
         try
@@ -158,6 +164,13 @@ internal sealed class CurrencyService
         finally
         {
             _inFlight = false;
+            string? nextTarget = _pendingTarget;
+            _pendingTarget = null;
+            if (!string.IsNullOrWhiteSpace(nextTarget)
+                && !string.Equals(nextTarget, cur, StringComparison.OrdinalIgnoreCase))
+            {
+                _ = FetchRatesAsync(nextTarget);
+            }
         }
     }
 

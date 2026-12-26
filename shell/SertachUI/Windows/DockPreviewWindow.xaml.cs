@@ -117,6 +117,8 @@ public partial class DockPreviewWindow : Window
 
         Closed += (_, _) =>
         {
+            _leaveHideTimer.Stop();
+            _dragEscTimer.Stop();
             SpringMotion.CancelByOwner(this);
             UnregisterAllThumbnails();
         };

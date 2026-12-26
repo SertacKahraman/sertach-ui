@@ -108,12 +108,19 @@ internal sealed class WindowTrackerService : IDisposable
 
         _reconcileTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
         {
-            Interval = TimeSpan.FromSeconds(2),
+            Interval = TimeSpan.FromSeconds(10),
         };
         _reconcileTimer.Tick += (_, _) =>
         {
             if (!_disposed) RefreshNow();
         };
+    }
+
+    public void SetPaused(bool paused)
+    {
+        if (_disposed) return;
+        if (paused) _reconcileTimer.Stop();
+        else if (!_reconcileTimer.IsEnabled) _reconcileTimer.Start();
     }
 
     public void Start()
@@ -965,8 +972,8 @@ internal sealed class WindowTrackerService : IDisposable
         {
             ShellLogger.Info($"Task Manager close blocked by Windows integrity levels for hwnd=0x{hwnd.ToInt64():X}.");
             System.Windows.MessageBox.Show(
-                "Görev Yöneticisi yüksek yetkiyle çalışıyor. UAC kullanmadan dock üzerinden kapatılamaz; kendi penceresinden kapatın.",
-                "Görev Yöneticisi",
+                Loc.T("error.taskManagerElevatedBody"),
+                Loc.T("error.taskManagerElevatedTitle"),
                 System.Windows.MessageBoxButton.OK,
                 System.Windows.MessageBoxImage.Information);
             return;

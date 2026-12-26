@@ -639,7 +639,9 @@ public partial class StartMenuWindow : Window
         double sy = mon.DpiScaleY > 0 ? mon.DpiScaleY : 1.0;
 
         double padX = 16.0;
-        double padY = (Height - FrameHeightDip) / 2.0;
+        double effectiveFrameH = Math.Min(FrameHeightDip, Math.Max(480.0, mon.DipHeight - 64.0));
+        StartFrame.Height = effectiveFrameH;
+        double padY = (Height - effectiveFrameH) / 2.0;
 
         // Center the combined Start + Phone Link block horizontally above the Dock
         bool showPhone = PhoneCompanionFrame.Visibility == Visibility.Visible;
@@ -650,20 +652,21 @@ public partial class StartMenuWindow : Window
         targetBlockLeft = Math.Clamp(targetBlockLeft, minLeft, maxLeft);
         double winLeft = targetBlockLeft - padX;
 
+        bool onDockMonitor = string.Equals(mon.DeviceName, _controller.Monitors.ResolveTargetMonitor().DeviceName, StringComparison.OrdinalIgnoreCase);
         double targetFrameTop;
         if (!_inverted)
         {
-            double dockTop = _controller.GetBottomBarTopDip();
-            targetFrameTop = dockTop - FrameHeightDip - 10;
+            double dockTop = onDockMonitor ? _controller.GetBottomBarTopDip() : (mon.DipBottom - 6.0);
+            targetFrameTop = dockTop - effectiveFrameH - 10;
         }
         else
         {
-            double dockBottom = _controller.GetBottomBarBottomDip();
+            double dockBottom = onDockMonitor ? _controller.GetBottomBarBottomDip() : (mon.DipTop + 6.0);
             targetFrameTop = dockBottom + 10;
         }
 
         double minTop = mon.DipTop + 8;
-        double maxTop = Math.Max(minTop, mon.DipBottom - FrameHeightDip - 8);
+        double maxTop = Math.Max(minTop, mon.DipBottom - effectiveFrameH - 8);
         targetFrameTop = Math.Clamp(targetFrameTop, minTop, maxTop);
 
         Left = Math.Round(winLeft * sx) / sx;
@@ -725,15 +728,25 @@ public partial class StartMenuWindow : Window
     {
         _isDark = ResolveDarkTheme();
         ApplyThemeAndLabels();
+        if (IsVisible)
+        {
+            string q = SearchBox.Text ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(q)) RebuildSearchResults(q);
+            else PopulateHome();
+            if (PhoneCompanionFrame.Visibility == Visibility.Visible) PopulatePhoneCompanion();
+        }
     }
 
     private void ApplyThemeAndLabels()
     {
+        FlowDirection = Loc.IsRtl ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
         var p = Palette;
         if (_controller.TryGetWallpaperAccent(_isDark, out var wpAcc))
         {
             _accentColor = wpAcc;
         }
+        Resources["StartScrollThumbBrush"] = Freeze(_isDark ? Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0x0F, 0x17, 0x2A));
+        Resources["StartScrollThumbHoverBrush"] = Freeze(_isDark ? Color.FromArgb(0x68, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x66, 0x0F, 0x17, 0x2A));
         System.Windows.Media.Brush shellBg = _controller.TryGetWallpaperShellGradient(_isDark, out var wpGrad)
             ? wpGrad
             : p.ShellBg;
@@ -1986,13 +1999,7 @@ public partial class StartMenuWindow : Window
         return loaded;
     }
 
-    private bool ResolveDarkTheme()
-    {
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        if (theme.Equals("light", StringComparison.OrdinalIgnoreCase)) return false;
-        if (theme.Equals("dark", StringComparison.OrdinalIgnoreCase)) return true;
-        return !SystemStatusService.ReadSystemUsesLightTheme();
-    }
+    private bool ResolveDarkTheme() => _controller.ResolveEffectiveDarkTheme();
 
     private static Color ResolveAccentColor(bool isDark) =>
         isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);

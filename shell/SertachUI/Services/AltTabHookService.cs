@@ -16,6 +16,7 @@ internal sealed class AltTabHookService : IDisposable
     private bool _altTabEnabled;
     private bool _winKeyEnabled;
     private bool _winVEnabled;
+    private string _clipboardHotkey = "Win+V";
     private bool _screenshotMonitorEnabled;
     private bool _winKeyDown;
     private bool _winComboUsed;
@@ -80,6 +81,17 @@ internal sealed class AltTabHookService : IDisposable
             _swallowVKeyUp = false;
         }
         SyncHookRegistration();
+    }
+
+    public void SetClipboardHotkey(string? hotkey)
+    {
+        if (_disposed) return;
+        _clipboardHotkey = hotkey switch
+        {
+            "Ctrl+Shift+V" => "Ctrl+Shift+V",
+            "Alt+V" => "Alt+V",
+            _ => "Win+V",
+        };
     }
 
     public void SetScreenshotMonitorEnabled(bool enabled)
@@ -173,13 +185,25 @@ internal sealed class AltTabHookService : IDisposable
                 _dispatcher.BeginInvoke(() => ScreenshotHotkeyPressed?.Invoke(), DispatcherPriority.Background);
             }
 
-            if (_winVEnabled && !IsSwitcherOpen && vk == Win32Native.VK_V && winDown && !altDown && !ctrlDown && !shiftDown)
+            if (_winVEnabled && !IsSwitcherOpen && vk == Win32Native.VK_V)
             {
-                _winComboUsed = true;
-                _swallowVKeyUp = true;
-                Win32Native.SendKeyCombo(0xE8);
-                _dispatcher.BeginInvoke(() => WinVKeyPressed?.Invoke(), DispatcherPriority.Input);
-                return new IntPtr(1);
+                bool matched = _clipboardHotkey switch
+                {
+                    "Ctrl+Shift+V" => ctrlDown && shiftDown && !altDown && !winDown,
+                    "Alt+V" => altDown && !ctrlDown && !shiftDown && !winDown,
+                    _ => winDown && !altDown && !ctrlDown && !shiftDown,
+                };
+                if (matched)
+                {
+                    if (_clipboardHotkey == "Win+V")
+                    {
+                        _winComboUsed = true;
+                        Win32Native.SendKeyCombo(0xE8);
+                    }
+                    _swallowVKeyUp = true;
+                    _dispatcher.BeginInvoke(() => WinVKeyPressed?.Invoke(), DispatcherPriority.Input);
+                    return new IntPtr(1);
+                }
             }
 
             if (_altTabEnabled && vk == Win32Native.VK_TAB && altDown && !ctrlDown && !winDown)

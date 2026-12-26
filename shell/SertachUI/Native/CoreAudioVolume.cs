@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SertachUI.Services;
 
 namespace SertachUI.Native;
 
@@ -291,7 +292,7 @@ internal sealed class CoreAudioVolume : IDisposable
                     if (collection.Item(i, out dev) != 0 || dev == null) continue;
                     if (dev.GetId(out string id) != 0 || string.IsNullOrWhiteSpace(id)) continue;
 
-                    string name = "Ses Aygıtı";
+                    string name = Loc.T("audio.defaultDevice");
                     if (dev.OpenPropertyStore(STGM_READ, out store) == 0 && store != null)
                     {
                         var key = PKEY_Device_FriendlyName;
@@ -614,7 +615,7 @@ internal sealed class CoreAudioVolume : IDisposable
             catch { }
         }
 
-        return $"App ({pid})";
+        return string.Format(Loc.T("audio.appFallback"), pid);
     }
 
     public bool SetDefaultOutputDevice(string deviceId)
@@ -635,6 +636,7 @@ internal sealed class CoreAudioVolume : IDisposable
 
             // Re-bind endpoint volume wrapper to the newly selected default output
             ResetComReferences();
+            TryInitialize();
             return hr1 == 0 || hr2 == 0;
         }
         catch

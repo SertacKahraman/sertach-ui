@@ -205,6 +205,12 @@ public sealed class ShellSettingsDto
     [JsonPropertyName("wallpaperTintEnabled")]
     public bool WallpaperTintEnabled { get; set; } = true;
 
+    [JsonPropertyName("customAccentHex")]
+    public string CustomAccentHex { get; set; } = string.Empty;
+
+    [JsonPropertyName("glassOpacity")]
+    public int GlassOpacity { get; set; } = 100;
+
     [JsonPropertyName("iconStyle")]
     public string IconStyle { get; set; } = "original"; // "original" | "light-tile" | "dark-tile"
 
@@ -237,6 +243,15 @@ public sealed class ShellSettingsDto
 
     [JsonPropertyName("popupsFollowCursorMonitor")]
     public bool PopupsFollowCursorMonitor { get; set; } = true;
+
+    [JsonPropertyName("hideSecondaryTaskbars")]
+    public bool HideSecondaryTaskbars { get; set; } = true;
+
+    [JsonPropertyName("launcherHotkey")]
+    public string LauncherHotkey { get; set; } = "Alt+Space";
+
+    [JsonPropertyName("clipboardHotkey")]
+    public string ClipboardHotkey { get; set; } = "Win+V";
 
     [JsonPropertyName("islandHudEnabled")]
     public bool IslandHudEnabled { get; set; } = true;

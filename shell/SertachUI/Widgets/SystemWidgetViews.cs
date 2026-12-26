@@ -38,9 +38,11 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
     private readonly TextBlock _wifiIcon;
     private readonly TextBlock _wifiName;
     private readonly TextBlock _wifiPct;
+    private SystemStatusDto _lastSys;
 
     public SystemGraphsWidgetView(SystemStatusDto initial)
     {
+        _lastSys = initial;
         _hasLiveSample = initial.CpuPercent > 0 || initial.RamPercent > 0;
         for (int i = 0; i < HistoryLen; i++)
         {
@@ -160,6 +162,7 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
+        _lastSys = sys;
         int cpu = Math.Clamp(sys.CpuPercent, 0, 100);
         int ram = Math.Clamp(sys.RamPercent, 0, 100);
         if (!_hasLiveSample && (cpu > 0 || ram > 0))
@@ -192,7 +195,11 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
 
         UpdateSpark(_cpuHist, _cpuLine, _cpuArea);
         UpdateSpark(_ramHist, _ramLine, _ramArea);
+        UpdateFooterText(sys);
+    }
 
+    private void UpdateFooterText(SystemStatusDto sys)
+    {
         int pct = sys.HasBattery ? sys.BatteryPercent : sys.Muted ? 0 : sys.Volume;
         _powerPct.Text = $"{pct}%";
         _powerLabel.Text = Loc.T(sys.HasBattery ? "system.battery" : "system.volume");
@@ -207,6 +214,8 @@ internal sealed class SystemGraphsWidgetView : BaseWidgetView
         _wifiName.Text = sys.WifiConnected ? (string.IsNullOrWhiteSpace(sys.WifiSsid) ? Loc.T("system.ethernet") : sys.WifiSsid) : Loc.T("system.offline");
         _wifiPct.Text = sys.WifiConnected && sys.WifiSignalPercent > 0 ? $"{sys.WifiSignalPercent}%" : "";
     }
+
+    public override void OnLocaleOrSettingsUpdated() => UpdateFooterText(_lastSys);
 
     private static void UpdateSpark(List<int> samples, Polyline line, Polygon area)
     {
@@ -239,9 +248,11 @@ internal sealed class BatteryPowerWidgetView : BaseWidgetView
     private readonly Path _arc;
     private readonly TextBlock _pctText;
     private readonly TextBlock _foot;
+    private SystemStatusDto _lastSys;
 
     public BatteryPowerWidgetView(SystemStatusDto initial)
     {
+        _lastSys = initial;
         var root = new Grid { Margin = new Thickness(14) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -277,6 +288,7 @@ internal sealed class BatteryPowerWidgetView : BaseWidgetView
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
+        _lastSys = sys;
         int pct = Math.Clamp(sys.HasBattery ? sys.BatteryPercent : sys.Muted ? 0 : sys.Volume, 0, 100);
         bool isLow = sys.HasBattery && !sys.BatteryCharging && pct <= 20;
         bool isWarn = sys.HasBattery && !sys.BatteryCharging && pct is > 20 and <= 30;
@@ -294,6 +306,8 @@ internal sealed class BatteryPowerWidgetView : BaseWidgetView
 
         _arc.Data = BuildArcGeometry(42, 42, 34, pct / 100.0);
     }
+
+    public override void OnLocaleOrSettingsUpdated() => OnSystemUpdated(_lastSys);
 
     private static Geometry BuildArcGeometry(double cx, double cy, double r, double fraction)
     {
@@ -406,11 +420,13 @@ internal sealed class StorageWidgetView : BaseWidgetView
     private readonly TextBlock _title;
     private readonly TextBlock _count;
     private readonly StackPanel _list;
+    private SystemStatusDto _lastSys;
 
     public StorageWidgetView(ShellController controller, SystemStatusDto initial, bool isPreview)
     {
         _controller = controller;
         _isPreview = isPreview;
+        _lastSys = initial;
 
         var root = new Grid { Margin = new Thickness(15, 14, 15, 12) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -439,6 +455,7 @@ internal sealed class StorageWidgetView : BaseWidgetView
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
+        _lastSys = sys;
         var drives = sys.Drives ?? new List<DriveUsageDto>();
         _count.Text = drives.Count > 0 ? $"{drives.Count} {Loc.T("widgets.drivesCount")}" : "";
         _list.Children.Clear();
@@ -522,7 +539,12 @@ internal sealed class StorageWidgetView : BaseWidgetView
         }
     }
 
-    public override void OnLocaleOrSettingsUpdated() => _title.Text = Loc.T("widgetLib.storage.title");
+    public override void OnLocaleOrSettingsUpdated()
+    {
+        _title.Text = Loc.T("widgetLib.storage.title");
+        var drives = _lastSys.Drives ?? new List<DriveUsageDto>();
+        _count.Text = drives.Count > 0 ? $"{drives.Count} {Loc.T("widgets.drivesCount")}" : "";
+    }
 }
 
 // 16. Matte Tactile Quick Controls 2×2 Widget (158×158)
@@ -538,11 +560,13 @@ internal sealed class QuickControlsWidgetView : BaseWidgetView
     private readonly TextBlock _snapText;
     private readonly TextBlock _lockText;
     private readonly TextBlock _setText;
+    private SystemStatusDto _lastSys;
 
     public QuickControlsWidgetView(ShellController controller, SystemStatusDto initial, bool isPreview)
     {
         _controller = controller;
         _isPreview = isPreview;
+        _lastSys = initial;
 
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Rows = 2, Margin = new Thickness(10) };
 
@@ -592,6 +616,7 @@ internal sealed class QuickControlsWidgetView : BaseWidgetView
 
     public override void OnSystemUpdated(SystemStatusDto sys)
     {
+        _lastSys = sys;
         if (sys.Muted)
         {
             var rose = Hex("#F43F5E");
@@ -618,5 +643,6 @@ internal sealed class QuickControlsWidgetView : BaseWidgetView
         _snapText.Text = Loc.T("widgets.ctrlSnap");
         _lockText.Text = Loc.T("widgets.ctrlLock");
         _setText.Text = Loc.T("widgets.ctrlSettings");
+        if (_lastSys.Muted) _muteText.Text = Loc.T("system.muted");
     }
 }

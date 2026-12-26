@@ -491,13 +491,16 @@ internal sealed class DesktopContextMenuHost : IDisposable
         };
         root.Children.Add(shadowLayer);
         root.Children.Add(panel);
+        root.PreviewKeyDown += OnOwnerPreviewKeyDown;
 
-        return new Popup
+        var popup = new Popup
         {
             AllowsTransparency = true,
             PopupAnimation = PopupAnimation.Fade,
             Child = root,
         };
+        popup.Closed += (_, _) => root.PreviewKeyDown -= OnOwnerPreviewKeyDown;
+        return popup;
     }
 
     private static double SnapDip(double value, double dpiScale) =>

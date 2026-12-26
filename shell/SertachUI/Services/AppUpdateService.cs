@@ -401,20 +401,27 @@ internal sealed class AppUpdateService : IDisposable
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(update.ExpectedSha256))
+            // Fail-closed SHA-256 verification: never apply an update without a valid expected checksum.
+            if (string.IsNullOrWhiteSpace(update.ExpectedSha256))
             {
-                string actualHash;
-                await using (var fs = File.OpenRead(partPath))
-                {
-                    byte[] hashBytes = await SHA256.HashDataAsync(fs).ConfigureAwait(false);
-                    actualHash = Convert.ToHexString(hashBytes);
-                }
-                if (!actualHash.Equals(update.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                {
-                    TryDeleteFile(partPath);
-                    SetState(AppUpdateState.Error, "settings.updates.hashMismatch");
-                    return false;
-                }
+                ShellLogger.Error("Update rejected: missing expected SHA-256 checksum.");
+                TryDeleteFile(partPath);
+                SetState(AppUpdateState.Error, "settings.updates.hashMismatch");
+                return false;
+            }
+
+            string actualHash;
+            await using (var fs = File.OpenRead(partPath))
+            {
+                byte[] hashBytes = await SHA256.HashDataAsync(fs).ConfigureAwait(false);
+                actualHash = Convert.ToHexString(hashBytes);
+            }
+            if (!actualHash.Equals(update.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                ShellLogger.Error($"Update rejected: SHA-256 mismatch (expected={update.ExpectedSha256}, actual={actualHash}).");
+                TryDeleteFile(partPath);
+                SetState(AppUpdateState.Error, "settings.updates.hashMismatch");
+                return false;
             }
 
             File.Move(partPath, stagedPath, overwrite: true);
@@ -538,7 +545,7 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
         }
     }
 
-    private static bool TryParseReleaseVersion(string tag, out Version version)
+    internal static bool TryParseReleaseVersion(string tag, out Version version)
     {
         version = new Version(0, 0, 0);
         if (string.IsNullOrWhiteSpace(tag)) return false;

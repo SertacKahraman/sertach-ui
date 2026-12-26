@@ -117,6 +117,7 @@ public partial class WidgetGalleryWindow : Window
             ? wpAcc
             : ResolveAccentColor(_isDark);
 
+        Title = Loc.T("widgetLib.modalTitle");
         SidebarTitleText.Text = Loc.T("widgetLib.modalTitle");
         SearchPlaceholder.Text = Loc.T("widgetLib.searchPlaceholder");
         SearchClearBtn.ToolTip = Loc.T("settings.search.clear");
@@ -197,6 +198,7 @@ public partial class WidgetGalleryWindow : Window
             ? wpAcc
             : ResolveAccentColor(_isDark);
 
+        Title = Loc.T("widgetLib.modalTitle");
         SidebarTitleText.Text = Loc.T("widgetLib.modalTitle");
         SearchPlaceholder.Text = Loc.T("widgetLib.searchPlaceholder");
         SearchClearBtn.ToolTip = Loc.T("settings.search.clear");
@@ -432,9 +434,9 @@ public partial class WidgetGalleryWindow : Window
         var fg = new SolidColorBrush(_isDark ? Color.FromRgb(10, 18, 26) : Colors.White);
         var bg = new SolidColorBrush(_accentColor);
         var hover = new SolidColorBrush(Color.FromRgb(
-            (byte)Math.Min(255, _accentColor.R + (_isDark ? 16 : -14)),
-            (byte)Math.Min(255, _accentColor.G + (_isDark ? 14 : -14)),
-            (byte)Math.Min(255, _accentColor.B + (_isDark ? 10 : -14))));
+            (byte)Math.Clamp(_accentColor.R + (_isDark ? 16 : -14), 0, 255),
+            (byte)Math.Clamp(_accentColor.G + (_isDark ? 14 : -14), 0, 255),
+            (byte)Math.Clamp(_accentColor.B + (_isDark ? 10 : -14), 0, 255)));
 
         FrameworkElement MakeContent()
         {
@@ -970,8 +972,6 @@ public partial class WidgetGalleryWindow : Window
                 height: 24,
                 toolTip: Loc.T("customWidget.deleteBtn"));
 
-            editBtn.PreviewMouseLeftButtonDown += (_, e) => e.Handled = true;
-            delBtn.PreviewMouseLeftButtonDown += (_, e) => e.Handled = true;
             customActions.Children.Add(editBtn);
             customActions.Children.Add(delBtn);
             cardGrid.Children.Add(customActions);
@@ -1076,6 +1076,12 @@ public partial class WidgetGalleryWindow : Window
 
         card.MouseLeftButtonUp += (_, e) =>
         {
+            if (customActions != null
+                && e.OriginalSource is DependencyObject src
+                && IsVisualDescendantOf(src, customActions))
+            {
+                return;
+            }
             e.Handled = true;
             if (!isAdded && !_canFitWidget(meta.Id))
             {
@@ -1137,6 +1143,7 @@ public partial class WidgetGalleryWindow : Window
             : ResolveAccentColor(_isDark);
         ApplyTheme();
         RenderCategories();
+        RenderWidgets(animateSlideDir: 0, deferHydration: false);
     }
 
     private void ApplyTheme()
@@ -1245,12 +1252,19 @@ public partial class WidgetGalleryWindow : Window
         SearchClearGlyph.Foreground = SecondaryBrush();
     }
 
-    private bool ResolveDarkTheme()
+    private bool ResolveDarkTheme() => _controller.ResolveEffectiveDarkTheme();
+
+    private static bool IsVisualDescendantOf(DependencyObject? node, DependencyObject ancestor)
     {
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        if (theme.Equals("light", StringComparison.OrdinalIgnoreCase)) return false;
-        if (theme.Equals("dark", StringComparison.OrdinalIgnoreCase)) return true;
-        return !SystemStatusService.ReadSystemUsesLightTheme();
+        var cur = node;
+        while (cur != null)
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+            cur = cur is Visual || cur is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(cur)
+                : LogicalTreeHelper.GetParent(cur);
+        }
+        return false;
     }
 
     private static Color ResolveAccentColor(bool isDark) =>

@@ -311,6 +311,8 @@ public partial class DynamicIslandWindow : Window
         if (hidden)
         {
             CollapseImmediate();
+            StopEqAnimations();
+            StopLiveCompactAnimations();
             if (IsVisible) Hide();
         }
         else
@@ -679,7 +681,7 @@ public partial class DynamicIslandWindow : Window
                 var icon = new BitmapImage();
                 icon.BeginInit();
                 icon.CacheOption = BitmapCacheOption.OnLoad;
-                icon.DecodePixelWidth = 32;
+                icon.DecodePixelWidth = 64;
                 icon.StreamSource = new MemoryStream(siteIconBytes);
                 icon.EndInit();
                 icon.Freeze();
@@ -1002,16 +1004,10 @@ public partial class DynamicIslandWindow : Window
         ProgressTrack.BeginAnimation(HeightProperty, new DoubleAnimation(ProgressTrack.ActualHeight > 0 ? ProgressTrack.ActualHeight : ProgressTrack.Height, targetH, dur) { EasingFunction = ease });
         ProgressFill.BeginAnimation(HeightProperty, new DoubleAnimation(ProgressFill.ActualHeight > 0 ? ProgressFill.ActualHeight : ProgressFill.Height, targetH, dur) { EasingFunction = ease });
         ProgressTrack.CornerRadius = new CornerRadius(r);
-        ProgressFill.Background = new SolidColorBrush(emphasized
-            ? System.Windows.Media.Color.FromArgb(255, 255, 255, 255)
-            : System.Windows.Media.Color.FromArgb(212, 255, 255, 255));
-        ProgressTrack.Background = new SolidColorBrush(emphasized
-            ? System.Windows.Media.Color.FromArgb(52, 255, 255, 255)
-            : System.Windows.Media.Color.FromArgb(36, 255, 255, 255));
+        ProgressFill.Background = new SolidColorBrush(IslandInk(emphasized ? (byte)255 : (byte)212));
+        ProgressTrack.Background = new SolidColorBrush(IslandGlass(emphasized ? (byte)52 : (byte)36));
 
-        var timeBrush = new SolidColorBrush(_isScrubbing
-            ? System.Windows.Media.Color.FromArgb(238, 255, 255, 255)
-            : System.Windows.Media.Color.FromArgb(143, 255, 255, 255));
+        var timeBrush = new SolidColorBrush(IslandInk(_isScrubbing ? (byte)238 : (byte)143));
         ElapsedText.Foreground = timeBrush;
         RemainingText.Foreground = timeBrush;
     }

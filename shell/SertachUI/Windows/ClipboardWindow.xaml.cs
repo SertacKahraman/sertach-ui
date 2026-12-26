@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using SertachUI.Native;
 using SertachUI.Services;
@@ -257,22 +258,26 @@ public partial class ClipboardWindow : Window
         });
     }
 
+    private readonly Dictionary<string, BitmapSource> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
+
     private void ReleaseVisualResources()
     {
         ItemsPanel.Children.Clear();
         _rows.Clear();
         _filtered.Clear();
+        _thumbCache.Clear();
         _dragCandidate = null;
     }
 
-    public void RefreshTheme() => ApplyTheme();
+    public void RefreshTheme()
+    {
+        ApplyTheme();
+        if (_isOpen && !_isClosing) RebuildList();
+    }
 
     private void ApplyTheme()
     {
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        _isDark = theme.Equals("light", StringComparison.OrdinalIgnoreCase)
-            ? false
-            : (theme.Equals("dark", StringComparison.OrdinalIgnoreCase) || !SystemStatusService.ReadSystemUsesLightTheme());
+        _isDark = _controller.ResolveEffectiveDarkTheme();
 
         _accentColor = _controller.TryGetWallpaperAccent(_isDark, out var wpAcc)
             ? wpAcc
@@ -593,9 +598,19 @@ public partial class ClipboardWindow : Window
         {
             case ClipboardItemKind.Image:
             {
-                var bmp = !string.IsNullOrWhiteSpace(entry.ImagePath)
-                    ? ClipboardStashService.LoadThumbnailBitmap(entry.ImagePath, 340)
-                    : null;
+                BitmapSource? bmp = null;
+                if (!string.IsNullOrWhiteSpace(entry.ImagePath))
+                {
+                    if (!_thumbCache.TryGetValue(entry.ImagePath, out bmp))
+                    {
+                        bmp = ClipboardStashService.LoadThumbnailBitmap(entry.ImagePath, 340);
+                        if (bmp != null)
+                        {
+                            if (_thumbCache.Count > 40) _thumbCache.Clear();
+                            _thumbCache[entry.ImagePath] = bmp;
+                        }
+                    }
+                }
                 if (bmp != null)
                 {
                     var imgBorder = new Border

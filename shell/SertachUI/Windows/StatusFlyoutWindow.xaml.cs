@@ -264,8 +264,9 @@ public partial class StatusFlyoutWindow : Window
         {
             if (IsVisible && !_openBelow && !_isClosing && RootSurface.ActualHeight > 0)
             {
+                var mon = MonitorService.GetTargetMonitor();
                 double dpiY = VisualTreeHelper.GetDpi(this).DpiScaleY;
-                Top = SnapDip(Math.Max(10, _anchorEdgeDipY - RootSurface.ActualHeight - 8) - PadTop, dpiY);
+                Top = SnapDip(Math.Max(mon.DipTop + 10, _anchorEdgeDipY - RootSurface.ActualHeight - 8) - PadTop, dpiY);
             }
         };
         PreviewKeyDown += (_, e) =>
@@ -451,8 +452,6 @@ public partial class StatusFlyoutWindow : Window
                 _liveClockText = null;
                 _liveTimerCountdownText = null;
                 _notifEmptyText = null;
-                _searchIconCache.Clear();
-                _searchIconCacheOrder.Clear();
                 _currentMode = StatusFlyoutMode.None;
                 if (wasSystemTray)
                 {
@@ -4903,6 +4902,7 @@ public partial class StatusFlyoutWindow : Window
         DockPanel.SetDock(leftIcon, Dock.Left);
         dock.Children.Add(leftIcon);
 
+        Resources["SliderThumbRingBrush"] = new SolidColorBrush(_isDark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0));
         var slider = new Slider
         {
             Style = (Style)FindResource("Win11FluentSlider"),

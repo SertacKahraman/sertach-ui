@@ -26,6 +26,15 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         ShellLogger.Reset();
 
+        if (e.Args.Any(a => a.Equals("--restore", StringComparison.OrdinalIgnoreCase)))
+        {
+            TaskbarGuard.ForceRestoreImmediate();
+            DesktopGuard.ForceRestoreImmediate();
+            ShellLogger.Info("--restore executed: Windows taskbar and desktop restored.");
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Any(a => a.Equals("--shutdown", StringComparison.OrdinalIgnoreCase)))
         {
             RequestExistingInstanceShutdown();

@@ -483,6 +483,9 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
     private readonly StackPanel _navGroup;
     private readonly StackPanel _emptyState;
     private readonly TextBlock _emptyText;
+    private TextBlock? _emptyPickLabel;
+    private TextBlock? _emptyFolderLabel;
+    private readonly List<(System.Windows.Controls.Button Btn, string Key)> _toolTipButtons = new();
     private readonly DispatcherTimer? _cycleTimer;
     private IReadOnlyList<BitmapSource> _photos = Array.Empty<BitmapSource>();
     private int _index;
@@ -527,18 +530,26 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
         _navGroup = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
         if (!_isPreview)
         {
-            _navGroup.Children.Add(MakeRoundIcon("\uE76B", () => { if (_photos.Count > 1) { _index = (_index - 1 + _photos.Count) % _photos.Count; RenderPhoto(); } }, Loc.T("widgets.photoPrev")));
+            var prevBtn = MakeRoundIcon("\uE76B", () => { if (_photos.Count > 1) { _index = (_index - 1 + _photos.Count) % _photos.Count; RenderPhoto(); } }, Loc.T("widgets.photoPrev"));
+            _navGroup.Children.Add(prevBtn);
+            _toolTipButtons.Add((prevBtn, "widgets.photoPrev"));
             var nx = MakeRoundIcon("\uE76C", () => { if (_photos.Count > 1) { _index = (_index + 1) % _photos.Count; RenderPhoto(); } }, Loc.T("widgets.photoNext"));
             nx.Margin = new Thickness(4, 0, 0, 0);
             _navGroup.Children.Add(nx);
+            _toolTipButtons.Add((nx, "widgets.photoNext"));
             _hoverBar.Children.Add(_navGroup);
 
             var acts = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            acts.Children.Add(MakeRoundIcon("\uE91B", () => _controller.PickWidgetPhotos(), Loc.T("widgets.photoPickBtn")));
+            var pBtn = MakeRoundIcon("\uE91B", () => _controller.PickWidgetPhotos(), Loc.T("widgets.photoPickBtn"));
+            acts.Children.Add(pBtn);
+            _toolTipButtons.Add((pBtn, "widgets.photoPickBtn"));
             var fBtn = MakeRoundIcon("\uE8B7", () => _controller.PickWidgetPhotoFolder(), Loc.T("widgets.photoFolderBtn"));
             fBtn.Margin = new Thickness(4, 0, 4, 0);
             acts.Children.Add(fBtn);
-            acts.Children.Add(MakeRoundIcon("\uE74D", () => _controller.ClearWidgetPhotos(), Loc.T("widgets.photoClearBtn"), SolidAlpha(220, 244, 63, 94)));
+            _toolTipButtons.Add((fBtn, "widgets.photoFolderBtn"));
+            var cBtn = MakeRoundIcon("\uE74D", () => _controller.ClearWidgetPhotos(), Loc.T("widgets.photoClearBtn"), SolidAlpha(220, 244, 63, 94));
+            acts.Children.Add(cBtn);
+            _toolTipButtons.Add((cBtn, "widgets.photoClearBtn"));
             _hoverBar.Children.Add(acts);
         }
         layer.Children.Add(_hoverBar);
@@ -574,13 +585,15 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
         if (!_isPreview)
         {
             var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            _emptyPickLabel = new TextBlock { Text = Loc.T("widgets.photoPickBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) };
             btns.Children.Add(CreatePlainButton(
-                new TextBlock { Text = Loc.T("widgets.photoPickBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) },
+                _emptyPickLabel,
                 () => _controller.PickWidgetPhotos(),
                 bg: Solid("#22252E"), hoverBg: Solid("#2D313D"), borderBrush: SolidAlpha(26, 255, 255, 255), borderThickness: 1,
                 radius: new CornerRadius(11), padding: new Thickness(7.5, 4, 7.5, 4)));
+            _emptyFolderLabel = new TextBlock { Text = Loc.T("widgets.photoFolderBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) };
             var fPill = CreatePlainButton(
-                new TextBlock { Text = Loc.T("widgets.photoFolderBtn"), FontFamily = UiFont, FontSize = 9.8, FontWeight = FontWeights.SemiBold, Foreground = SolidAlpha(235, 255, 255, 255) },
+                _emptyFolderLabel,
                 () => _controller.PickWidgetPhotoFolder(),
                 bg: Solid("#22252E"), hoverBg: Solid("#2D313D"), borderBrush: SolidAlpha(26, 255, 255, 255), borderThickness: 1,
                 radius: new CornerRadius(11), padding: new Thickness(7.5, 4, 7.5, 4));
@@ -602,6 +615,7 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
             };
             _cycleTimer.Tick += (_, _) =>
             {
+                if (_controller.IsFullscreen) return;
                 if (_photos.Count > 1) { _index = (_index + 1) % _photos.Count; RenderPhoto(); }
             };
         }
@@ -662,6 +676,12 @@ internal sealed class PhotoFrameWidgetView : BaseWidgetView
         }
     }
 
-    public override void OnLocaleOrSettingsUpdated() => _emptyText.Text = Loc.T("widgets.photoEmpty");
+    public override void OnLocaleOrSettingsUpdated()
+    {
+        _emptyText.Text = Loc.T("widgets.photoEmpty");
+        if (_emptyPickLabel != null) _emptyPickLabel.Text = Loc.T("widgets.photoPickBtn");
+        if (_emptyFolderLabel != null) _emptyFolderLabel.Text = Loc.T("widgets.photoFolderBtn");
+        foreach (var (btn, key) in _toolTipButtons) btn.ToolTip = Loc.T(key);
+    }
     public override void Dispose() => _cycleTimer?.Stop();
 }

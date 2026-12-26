@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -52,7 +53,7 @@ internal static partial class MediaArtworkResolver
         {
             Timeout = TimeSpan.FromSeconds(4.5),
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("sertachUI/1.0 (+https://github.com/SertacKahraman/windows-ui)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("sertachUI/1.0 (+https://github.com/SertacKahraman/sertach-ui)");
         return client;
     }
 
@@ -60,9 +61,10 @@ internal static partial class MediaArtworkResolver
     {
         var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
-            Timeout = TimeSpan.FromSeconds(4.5),
+            Timeout = TimeSpan.FromSeconds(5.0),
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("sertachUI/1.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        client.DefaultRequestHeaders.Accept.ParseAdd("image/avif,image/webp,image/png,image/x-icon,image/*,*/*;q=0.8");
         return client;
     }
 
@@ -111,7 +113,11 @@ internal static partial class MediaArtworkResolver
         string? tabUrl = null;
         if (IsBrowserSource(sourceAumid))
         {
-            tabUrl = await TryFindMatchingBrowserUrlAsync(title, ct);
+            tabUrl = await TryFindMatchingBrowserUrlAsync(title, artist, sourceAumid, ct);
+            if (string.IsNullOrWhiteSpace(tabUrl))
+            {
+                tabUrl = TryExtractHostUrlFromMetadata(artist) ?? TryExtractHostUrlFromMetadata(title);
+            }
             if (!string.IsNullOrWhiteSpace(tabUrl) && !ct.IsCancellationRequested)
             {
                 byte[]? platformBytes = await ResolvePlatformUrlArtworkAsync(tabUrl, ct);
@@ -137,6 +143,42 @@ internal static partial class MediaArtworkResolver
         }
 
         return new(null, null, null);
+    }
+
+    private static bool HasMediaFileExtension(string value)
+    {
+        string lower = value.Trim().ToLowerInvariant();
+        int q = lower.IndexOfAny(['?', '#']);
+        if (q >= 0) lower = lower[..q];
+        return lower.EndsWith(".mp4", StringComparison.Ordinal)
+            || lower.EndsWith(".mkv", StringComparison.Ordinal)
+            || lower.EndsWith(".webm", StringComparison.Ordinal)
+            || lower.EndsWith(".avi", StringComparison.Ordinal)
+            || lower.EndsWith(".mov", StringComparison.Ordinal)
+            || lower.EndsWith(".mp3", StringComparison.Ordinal)
+            || lower.EndsWith(".wav", StringComparison.Ordinal)
+            || lower.EndsWith(".flac", StringComparison.Ordinal)
+            || lower.EndsWith(".m3u8", StringComparison.Ordinal)
+            || lower.EndsWith(".ts", StringComparison.Ordinal);
+    }
+
+    private static string? TryExtractHostUrlFromMetadata(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string s = text.Trim();
+        if (s.Contains(' ') || s.Length < 4 || s.Length > 260) return null;
+        if (HasMediaFileExtension(s)) return null;
+
+        string candidate = s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? s
+            : $"https://{s}";
+
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri) && IsSafeFaviconUri(uri, out _))
+        {
+            return candidate;
+        }
+        return null;
     }
 
     private static bool IsSafeFaviconUri(Uri uri, out string host)
@@ -169,7 +211,7 @@ internal static partial class MediaArtworkResolver
     private static async Task<byte[]?> TryDownloadFaviconWithSafeRedirectsAsync(Uri startUri, CancellationToken ct)
     {
         Uri currentUri = startUri;
-        for (int hop = 0; hop <= 3; hop++)
+        for (int hop = 0; hop <= 5; hop++)
         {
             if (ct.IsCancellationRequested || !IsSafeFaviconUri(currentUri, out string hopHost))
             {
@@ -238,22 +280,41 @@ internal static partial class MediaArtworkResolver
 
         lock (SiteIconCacheLock)
         {
-            if (SiteIconCache.TryGetValue(host, out byte[]? cached))
+            if (SiteIconCache.TryGetValue(host, out byte[]? cached) && cached is { Length: > 0 })
             {
                 return new(null, host, cached);
+            }
+        }
+
+        var hostCandidates = new List<string>(2) { host };
+        string[] labels = host.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (labels.Length >= 3)
+        {
+            string parent = string.Join('.', labels[^2..]);
+            if (!string.Equals(parent, host, StringComparison.OrdinalIgnoreCase) && parent.Contains('.'))
+            {
+                hostCandidates.Add(parent);
             }
         }
 
         byte[]? iconBytes = null;
         try
         {
-            var faviconUri = new Uri($"{uri.GetLeftPart(UriPartial.Authority).TrimEnd('/')}/favicon.ico");
-            iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(faviconUri, ct);
+            string authority = uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            var exactFaviconUri = new Uri($"{authority}/favicon.ico");
+            iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(exactFaviconUri, ct);
 
-            if (iconBytes == null && !ct.IsCancellationRequested)
+            foreach (string candidateHost in hostCandidates)
             {
-                var fallbackUri = new Uri($"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(host)}&sz=128");
-                iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(fallbackUri, ct);
+                if (iconBytes != null || ct.IsCancellationRequested) break;
+                var googleUri = new Uri($"https://www.google.com/s2/favicons?domain_url=https://{Uri.EscapeDataString(candidateHost)}&sz=128");
+                iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(googleUri, ct);
+
+                if (iconBytes == null && !ct.IsCancellationRequested)
+                {
+                    var ddgUri = new Uri($"https://icons.duckduckgo.com/ip3/{Uri.EscapeDataString(candidateHost)}.ico");
+                    iconBytes = await TryDownloadFaviconWithSafeRedirectsAsync(ddgUri, ct);
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -265,16 +326,22 @@ internal static partial class MediaArtworkResolver
             // Missing or unavailable favicons are a normal glass-only fallback.
         }
 
-        lock (SiteIconCacheLock)
+        if (iconBytes is { Length: > 0 })
         {
-            if (SiteIconCache.Count >= 128)
+            lock (SiteIconCacheLock)
             {
-                SiteIconCache.Remove(SiteIconCache.Keys.First());
+                if (SiteIconCache.Count >= 128)
+                {
+                    SiteIconCache.Remove(SiteIconCache.Keys.First());
+                }
+                SiteIconCache[host] = iconBytes;
             }
-            SiteIconCache[host] = iconBytes;
+            ShellLogger.Info($"MediaArtworkResolver: fetched site favicon for '{host}' ({iconBytes.Length} B)");
+            return new(null, host, iconBytes);
         }
 
-        return new(null, host, iconBytes);
+        ShellLogger.Info($"MediaArtworkResolver: site favicon unavailable for '{host}'");
+        return new(null, host, null);
     }
 
     private static async Task<bool> IsPublicHostAsync(string host, CancellationToken ct)
@@ -336,7 +403,50 @@ internal static partial class MediaArtworkResolver
         return isIco || isPng || isJpeg || isGif || isWebP;
     }
 
-    private static Task<string?> TryFindMatchingBrowserUrlAsync(string title, CancellationToken ct)
+    private static bool IsMatchingBrowserProcess(string? exePath, string? sourceAumid)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return false;
+        string exe = Path.GetFileNameWithoutExtension(exePath).ToLowerInvariant();
+        if (exe is not ("chrome" or "msedge" or "brave" or "opera" or "firefox" or "vivaldi" or "chromium" or "arc"))
+            return false;
+
+        if (string.IsNullOrWhiteSpace(sourceAumid)) return true;
+        string aumid = sourceAumid.ToLowerInvariant();
+        if (aumid.Contains("chrome")) return exe is "chrome" or "chromium";
+        if (aumid.Contains("edge")) return exe == "msedge";
+        if (aumid.Contains("brave")) return exe == "brave";
+        if (aumid.Contains("opera")) return exe == "opera";
+        if (aumid.Contains("firefox")) return exe == "firefox";
+        if (aumid.Contains("vivaldi")) return exe == "vivaldi";
+        return true;
+    }
+
+    private static bool IsLikelyAddressBar(IUIAutomationElement editEl)
+    {
+        string autoId = (editEl.CurrentAutomationId ?? string.Empty).ToLowerInvariant();
+        if (autoId.Contains("address") || autoId.Contains("urlbar") || autoId == "view_1022" || autoId == "view_1012")
+            return true;
+
+        string accessKey = (editEl.CurrentAccessKey ?? string.Empty).ToLowerInvariant();
+        if (accessKey.Contains("ctrl+l") || accessKey.Contains("alt+d"))
+            return true;
+
+        string name = (editEl.CurrentName ?? string.Empty).ToLowerInvariant();
+        return name.Contains("address")
+            || name.Contains("adres")
+            || name.Contains("url")
+            || name.Contains("adresse")
+            || name.Contains("dirección")
+            || name.Contains("direccion")
+            || name.Contains("endereço")
+            || name.Contains("адрес")
+            || name.Contains("アドレス")
+            || name.Contains("地址")
+            || name.Contains("search or type")
+            || name.Contains("ara veya web");
+    }
+
+    private static Task<string?> TryFindMatchingBrowserUrlAsync(string title, string artist, string? sourceAumid, CancellationToken ct)
     {
         return Task.Run(() =>
         {
@@ -345,98 +455,143 @@ internal static partial class MediaArtworkResolver
             string cleanTitle = LeadingCountPrefixRegex().Replace(
                 YouTubeSuffixRegex().Replace(title.Trim(), string.Empty).Trim(),
                 string.Empty).Trim();
-            if (cleanTitle.Length < 4) return null;
+            string foldedNeedle = cleanTitle.Length > 0
+                ? FoldToAscii(cleanTitle.Length > 24 ? cleanTitle[..24] : cleanTitle)
+                : string.Empty;
 
-            string foldedNeedle = FoldToAscii(cleanTitle.Length > 24 ? cleanTitle[..24] : cleanTitle);
+            var keywords = new List<string>();
+            foreach (string src in new[] { cleanTitle, artist ?? string.Empty })
+            {
+                foreach (string word in FoldToAscii(src).Split([' ', '-', '_', '|', '/', '.', ':', '(', ')', '[', ']'], StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (word.Length >= 4 && !keywords.Contains(word, StringComparer.Ordinal))
+                    {
+                        keywords.Add(word);
+                        if (keywords.Count >= 8) break;
+                    }
+                }
+            }
+
             var candidateHwnds = new List<(IntPtr Hwnd, int Priority)>();
+            int zIndex = 0;
 
             Win32Native.EnumWindows((hwnd, _) =>
             {
                 if (!Win32Native.IsWindowVisible(hwnd)) return true;
+                Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
+                if (pid == 0) return true;
+
+                string? exePath = Win32Native.GetProcessExecutablePath(pid);
+                if (!IsMatchingBrowserProcess(exePath, sourceAumid)) return true;
+
                 int len = Win32Native.GetWindowTextLength(hwnd);
                 if (len <= 0 || len > 512) return true;
-
                 var sb = new StringBuilder(len + 1);
                 Win32Native.GetWindowText(hwnd, sb, sb.Capacity);
-                string winTitle = sb.ToString();
-                if (string.IsNullOrWhiteSpace(winTitle)) return true;
+                string foldedWinTitle = FoldToAscii(sb.ToString());
 
-                string foldedWinTitle = FoldToAscii(winTitle);
-                bool matchesTitle = foldedWinTitle.Contains(foldedNeedle, StringComparison.Ordinal);
-                if (!matchesTitle && foldedNeedle.Length > 14)
+                int prio = 100 - Math.Min(zIndex, 40); // fallback: topmost matching browser window
+                bool exactMatch = foldedNeedle.Length >= 4
+                    && (foldedWinTitle.Contains(foldedNeedle, StringComparison.Ordinal)
+                        || (foldedNeedle.Length > 14 && foldedWinTitle.Contains(foldedNeedle[..14], StringComparison.Ordinal)));
+                if (exactMatch)
                 {
-                    matchesTitle = foldedWinTitle.Contains(foldedNeedle[..14], StringComparison.Ordinal);
+                    prio += 1000;
                 }
-                if (!matchesTitle) return true;
-
-                int prio = 0;
-                if (foldedWinTitle.Contains("youtube", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("kick", StringComparison.Ordinal))
+                else if (keywords.Any(kw => foldedWinTitle.Contains(kw, StringComparison.Ordinal)))
                 {
-                    prio = 3;
-                }
-                else if (foldedWinTitle.Contains("chrome", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("edge", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("brave", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("opera", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("firefox", StringComparison.Ordinal)
-                    || foldedWinTitle.Contains("vivaldi", StringComparison.Ordinal))
-                {
-                    prio = 2;
+                    prio += 500;
                 }
 
-                if (prio > 0)
-                {
-                    candidateHwnds.Add((hwnd, prio));
-                }
+                candidateHwnds.Add((hwnd, prio));
+                zIndex++;
                 return true;
             }, IntPtr.Zero);
 
             if (candidateHwnds.Count == 0) return null;
-
             candidateHwnds.Sort((a, b) => b.Priority.CompareTo(a.Priority));
 
+            CUIAutomation? uia = null;
+            IUIAutomationCondition? editCond = null;
             try
             {
-                var uia = new CUIAutomation();
-                var editCond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId);
+                uia = new CUIAutomation();
+                editCond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, UIA_EditControlTypeId);
 
-                foreach (var (hwnd, _) in candidateHwnds)
+                foreach (var (hwnd, _) in candidateHwnds.Take(3))
                 {
                     if (ct.IsCancellationRequested) return null;
-                    IUIAutomationElement? root = uia.ElementFromHandle(hwnd);
-                    if (root == null) continue;
-
-                    IUIAutomationElementArray? edits = root.FindAll(TreeScope.TreeScope_Descendants, editCond);
-                    if (edits == null) continue;
-
-                    int count = edits.Length;
-                    for (int i = 0; i < count; i++)
+                    IUIAutomationElement? root = null;
+                    IUIAutomationElementArray? edits = null;
+                    try
                     {
-                        var editEl = edits.GetElement(i);
-                        if (editEl == null) continue;
+                        root = uia.ElementFromHandle(hwnd);
+                        if (root == null) continue;
 
-                        if (editEl.GetCurrentPattern(UIA_ValuePatternId) is IUIAutomationValuePattern valPat)
+                        edits = root.FindAll(TreeScope.TreeScope_Descendants, editCond);
+                        if (edits == null) continue;
+
+                        string? fallbackUrl = null;
+                        int count = edits.Length;
+                        for (int i = 0; i < count; i++)
                         {
-                            string rawUrl = (valPat.CurrentValue ?? string.Empty).Trim();
-                            if (string.IsNullOrWhiteSpace(rawUrl)
-                                || rawUrl.Contains(' ')
-                                || !rawUrl.Contains('.'))
+                            IUIAutomationElement? editEl = null;
+                            IUIAutomationValuePattern? valPat = null;
+                            try
                             {
-                                continue;
-                            }
+                                editEl = edits.GetElement(i);
+                                if (editEl == null) continue;
 
-                            return rawUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                                || rawUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                                ? rawUrl
-                                : $"https://{rawUrl}";
+                                valPat = editEl.GetCurrentPattern(UIA_ValuePatternId) as IUIAutomationValuePattern;
+                                if (valPat == null) continue;
+
+                                string rawUrl = (valPat.CurrentValue ?? string.Empty).Trim();
+                                if (string.IsNullOrWhiteSpace(rawUrl)
+                                    || rawUrl.Contains(' ')
+                                    || !rawUrl.Contains('.')
+                                    || HasMediaFileExtension(rawUrl))
+                                {
+                                    continue;
+                                }
+
+                                string normalizedUrl = rawUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                                    || rawUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                                    ? rawUrl
+                                    : $"https://{rawUrl}";
+
+                                if (!Uri.TryCreate(normalizedUrl, UriKind.Absolute, out Uri? parsed) || !IsSafeFaviconUri(parsed, out _))
+                                    continue;
+
+                                if (IsLikelyAddressBar(editEl))
+                                {
+                                    return normalizedUrl;
+                                }
+                                fallbackUrl ??= normalizedUrl;
+                            }
+                            finally
+                            {
+                                if (valPat != null && Marshal.IsComObject(valPat)) Marshal.ReleaseComObject(valPat);
+                                if (editEl != null && Marshal.IsComObject(editEl)) Marshal.ReleaseComObject(editEl);
+                            }
                         }
+
+                        if (fallbackUrl != null) return fallbackUrl;
+                    }
+                    finally
+                    {
+                        if (edits != null && Marshal.IsComObject(edits)) Marshal.ReleaseComObject(edits);
+                        if (root != null && Marshal.IsComObject(root)) Marshal.ReleaseComObject(root);
                     }
                 }
             }
             catch
             {
                 // Ignore transient UIAutomation COM errors on closing/switching browser tabs
+            }
+            finally
+            {
+                if (editCond != null && Marshal.IsComObject(editCond)) Marshal.ReleaseComObject(editCond);
+                if (uia != null && Marshal.IsComObject(uia)) Marshal.ReleaseComObject(uia);
             }
 
             return null;

@@ -49,8 +49,8 @@ public partial class CustomWidgetStudioWindow : Window
     private readonly string? _editingId;
     private readonly DispatcherTimer _previewDebounce;
     private readonly DispatcherTimer _previewClockTimer;
-    private readonly bool _isDark;
-    private readonly Color _accent;
+    private bool _isDark;
+    private Color _accent;
 
     private IWidgetView? _previewView;
     private CustomWidgetDefinition? _validDef;
@@ -65,8 +65,7 @@ public partial class CustomWidgetStudioWindow : Window
         _editingId = existing?.Id;
         InitializeComponent();
 
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        _isDark = !string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase);
+        _isDark = _controller.ResolveEffectiveDarkTheme();
         _accent = _controller.TryGetWallpaperAccent(_isDark, out var wpAcc)
             ? wpAcc
             : (_isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192));
@@ -167,6 +166,9 @@ public partial class CustomWidgetStudioWindow : Window
         }
 
         ShellSurface.BorderBrush = new SolidColorBrush(_isDark ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1E, 0x00, 0x00, 0x00));
+        ShellShadowBorder.Background = new SolidColorBrush(_isDark ? Color.FromArgb(0xF2, 0x14, 0x15, 0x1A) : Color.FromArgb(0xF6, 0xF3, 0xF4, 0xF7));
+        Resources["StudioScrollThumbBrush"] = new SolidColorBrush(_isDark ? Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0x0F, 0x17, 0x2A));
+        Title = Loc.T("customWidget.studioTitle");
         TitleText.Text = Loc.T("customWidget.studioTitle");
         TitleText.Foreground = PrimaryBrush();
 
@@ -307,6 +309,19 @@ public partial class CustomWidgetStudioWindow : Window
         _previewDebounce.Start();
     }
 
+    public void RefreshTheme()
+    {
+        if (_disposed) return;
+        _isDark = _controller.ResolveEffectiveDarkTheme();
+        _accent = _controller.TryGetWallpaperAccent(_isDark, out var wpAcc)
+            ? wpAcc
+            : (_isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192));
+        ApplyThemeAndLabels();
+        BuildTemplatePills();
+        BuildVariableChips();
+        RebuildPreviewFromEditor();
+    }
+
     private void RebuildPreviewFromEditor()
     {
         if (_disposed) return;
@@ -316,7 +331,7 @@ public partial class CustomWidgetStudioWindow : Window
         {
             _validDef = null;
             StatusBar.Background = new SolidColorBrush(Color.FromArgb(0x22, 0xEF, 0x44, 0x44));
-            StatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            StatusText.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(248, 113, 113) : Color.FromRgb(220, 38, 38));
             StatusText.Text = error ?? "Invalid JSON.";
             SaveBtn.Opacity = 0.45;
             SaveAndAddBtn.Opacity = 0.45;
@@ -329,8 +344,8 @@ public partial class CustomWidgetStudioWindow : Window
         }
 
         _validDef = def;
-        StatusBar.Background = new SolidColorBrush(Color.FromArgb(0x1C, 0x34, 0xD3, 0x99));
-        StatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+        StatusBar.Background = new SolidColorBrush(Color.FromArgb(_isDark ? (byte)0x1C : (byte)0x18, 0x10, 0xB9, 0x81));
+        StatusText.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(52, 211, 153) : Color.FromRgb(5, 150, 105));
         StatusText.Text = $"{Loc.T("customWidget.validJson")} · {def.Size?.Replace('x', '×')}";
         SaveBtn.Opacity = 1.0;
         SaveAndAddBtn.Opacity = 1.0;
@@ -349,7 +364,7 @@ public partial class CustomWidgetStudioWindow : Window
         {
             _validDef = null;
             StatusBar.Background = new SolidColorBrush(Color.FromArgb(0x22, 0xEF, 0x44, 0x44));
-            StatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            StatusText.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(248, 113, 113) : Color.FromRgb(220, 38, 38));
             StatusText.Text = ex.Message;
         }
     }
@@ -369,7 +384,7 @@ public partial class CustomWidgetStudioWindow : Window
     {
         RebuildPreviewFromEditor();
         if (_validDef == null) return;
-        _controller.SaveCustomWidget(_validDef, CodeEditor.Text, addToDesktop);
+        _controller.SaveCustomWidget(_validDef, CodeEditor.Text, addToDesktop, allowOverwriteExisting: _editingId != null);
         SavedAny = true;
         CloseWithAnimation();
     }
@@ -415,6 +430,14 @@ public partial class CustomWidgetStudioWindow : Window
         {
             try
             {
+                var fi = new FileInfo(dlg.FileName);
+                if (fi.Length > CustomWidgetStore.MaxJsonBytes)
+                {
+                    StatusBar.Background = new SolidColorBrush(Color.FromArgb(0x22, 0xEF, 0x44, 0x44));
+                    StatusText.Foreground = new SolidColorBrush(_isDark ? Color.FromRgb(248, 113, 113) : Color.FromRgb(220, 38, 38));
+                    StatusText.Text = $"JSON exceeds maximum allowed size ({CustomWidgetStore.MaxJsonBytes / 1024} KB).";
+                    return;
+                }
                 CodeEditor.Text = File.ReadAllText(dlg.FileName, Encoding.UTF8);
             }
             catch { }

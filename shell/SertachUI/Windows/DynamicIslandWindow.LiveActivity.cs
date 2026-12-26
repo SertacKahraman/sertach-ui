@@ -211,7 +211,7 @@ public partial class DynamicIslandWindow
     /// </summary>
     private void SyncRestingActivityVisual(bool animated)
     {
-        if (_hudActive || _otpActive || _shotActive || _isExpanded) return;
+        if (_isFullscreenHidden || _hudActive || _otpActive || _shotActive || _isExpanded) return;
 
         LiveActivityMode target = ResolveHighestPriorityActivity();
         _activeExpandedMode = LiveActivityMode.None;

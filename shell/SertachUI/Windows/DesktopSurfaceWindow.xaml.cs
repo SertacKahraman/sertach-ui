@@ -36,6 +36,7 @@ public partial class DesktopSurfaceWindow : Window
     private readonly uint _ownProcessId = (uint)Environment.ProcessId;
     private readonly DispatcherTimer _outboundDragTimer;
     private readonly DispatcherTimer _widgetClockTimer;
+    private readonly DispatcherTimer _midnightTimer;
     private readonly DesktopContextMenuHost _contextMenuHost;
 
     private IntPtr _hwnd;
@@ -76,6 +77,16 @@ public partial class DesktopSurfaceWindow : Window
             Interval = TimeSpan.FromSeconds(1),
         };
         _widgetClockTimer.Tick += OnWidgetClockTick;
+
+        _midnightTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        _midnightTimer.Tick += (_, _) =>
+        {
+            if (_disposed) return;
+            NotifyWidgetsIfDateChanged();
+            ScheduleNextMidnightTick();
+        };
+        Microsoft.Win32.SystemEvents.TimeChanged += OnSystemTimeChanged;
+        ScheduleNextMidnightTick();
 
         InitOverlayElements();
         WireSurfaceEvents();
@@ -123,6 +134,12 @@ public partial class DesktopSurfaceWindow : Window
         RootSurface.MouseMove += OnSurfaceMouseMove;
         RootSurface.MouseLeftButtonUp += OnSurfaceMouseLeftButtonUp;
         RootSurface.MouseRightButtonUp += OnSurfaceMouseRightButtonUp;
+        RootSurface.LostMouseCapture += (_, _) =>
+        {
+            if (!_marqueeActive) return;
+            _marqueeActive = false;
+            if (_marqueeBox != null) _marqueeBox.Visibility = Visibility.Collapsed;
+        };
 
         RootSurface.DragEnter += OnExternalDragOver;
         RootSurface.DragOver += OnExternalDragOver;
@@ -324,8 +341,7 @@ public partial class DesktopSurfaceWindow : Window
         _galleryWindow.ShowGallery();
     }
 
-    private bool IsContextMenuLightTheme() =>
-        _controller.PinnedStore.Settings.Theme == "light" || SystemStatusService.ReadSystemUsesLightTheme();
+    private bool IsContextMenuLightTheme() => !_controller.ResolveEffectiveDarkTheme();
 
     // ─── Empty Desktop Pointer / Marquee / Context Menu ─────────────────────────
     private void OnSurfaceMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -816,12 +832,33 @@ public partial class DesktopSurfaceWindow : Window
         return IntPtr.Zero;
     }
 
+    private void ScheduleNextMidnightTick()
+    {
+        var delay = DateTime.Today.AddDays(1) - DateTime.Now + TimeSpan.FromSeconds(2);
+        if (delay < TimeSpan.FromSeconds(5)) delay = TimeSpan.FromSeconds(5);
+        _midnightTimer.Interval = delay;
+        if (!_disposed && !_midnightTimer.IsEnabled) _midnightTimer.Start();
+    }
+
+    private void OnSystemTimeChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_disposed) return;
+            NotifyWidgetsIfDateChanged();
+            ScheduleNextMidnightTick();
+        });
+    }
+
     private void Cleanup()
     {
         if (_disposed) return;
         _disposed = true;
         _outboundDragTimer.Stop();
         _widgetClockTimer.Stop();
+        _midnightTimer.Stop();
+        Microsoft.Win32.SystemEvents.TimeChanged -= OnSystemTimeChanged;
         _galleryWindow?.ForceCloseForShutdown();
         _contextMenuHost.Dispose();
         DisposeAllWidgets();

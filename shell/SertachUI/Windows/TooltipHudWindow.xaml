@@ -9,7 +9,7 @@
         ShowActivated="False"
         Topmost="True"
         SizeToContent="WidthAndHeight">
-    <Grid>
+    <Grid Margin="16">
         <Border CornerRadius="{Binding CornerRadius, ElementName=PillBorder}"
                 Background="{Binding Background, ElementName=PillBorder}"
                 IsHitTestVisible="False">

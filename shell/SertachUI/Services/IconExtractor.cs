@@ -174,7 +174,7 @@ internal sealed class IconExtractor
         finally
         {
             if (hIcon != IntPtr.Zero) Win32Native.DestroyIcon(hIcon);
-            if (Marshal.IsComObject(imageList)) Marshal.ReleaseComObject(imageList);
+            // Do NOT ReleaseComObject on SHGetImageList: it returns a process-shared singleton RCW.
         }
     }
 

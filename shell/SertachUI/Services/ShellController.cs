@@ -79,6 +79,7 @@ internal sealed class ShellController : IDisposable
     private DateTime? _pendingHideSinceUtc;
     private DateTime _lastOverlapCheckUtc = DateTime.MinValue;
     private bool _cachedWindowOverlapsDock;
+    private bool _luminanceDirty = true;
     private bool _disposed;
 
     public TaskbarGuard TaskbarGuard { get; }
@@ -467,11 +468,13 @@ internal sealed class ShellController : IDisposable
 
         WindowTracker.AppsChanged += () =>
         {
+            if (!_disposed) _luminanceDirty = true;
             BroadcastApps();
             CheckFullscreenStateNow();
             TickIntelliHide(forceOverlapRefresh: true);
             if (!_isFullscreen && UsesAdaptiveLuminance() && SampleLuminanceIfChanged())
             {
+                _luminanceDirty = false;
                 BroadcastUiState();
             }
         };
@@ -539,11 +542,12 @@ internal sealed class ShellController : IDisposable
 
         _luminanceTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(1400),
+            Interval = TimeSpan.FromMilliseconds(2500),
         };
         _luminanceTimer.Tick += (_, _) =>
         {
-            if (_disposed || _isFullscreen || !UsesAdaptiveLuminance()) return;
+            if (_disposed || _isFullscreen || !UsesAdaptiveLuminance() || !_luminanceDirty) return;
+            _luminanceDirty = false;
             if (SampleLuminanceIfChanged()) BroadcastUiState();
         };
 
@@ -644,6 +648,7 @@ internal sealed class ShellController : IDisposable
     public void StartTracking()
     {
         Monitors.Start();
+        TaskbarGuard.SetHideSecondaryTaskbars(PinnedStore.Settings.HideSecondaryTaskbars);
         TaskbarGuard.HideTaskbar();
         DesktopGuard.HideNativeDesktopIcons();
         DynamicIsland.SetInverted(PinnedStore.Settings.InvertedLayout);
@@ -668,6 +673,7 @@ internal sealed class ShellController : IDisposable
         OtpCodes.Start(PinnedStore.Settings.IslandLiveOtp);
         AltTabHook.SetAltTabEnabled(PinnedStore.Settings.AltTabEnabled);
         AltTabHook.SetWinKeyEnabled(PinnedStore.Settings.CustomStartMenuEnabled);
+        AltTabHook.SetClipboardHotkey(PinnedStore.Settings.ClipboardHotkey);
         AltTabHook.SetWinVEnabled(PinnedStore.Settings.ClipboardHistoryEnabled && PinnedStore.Settings.ClipboardWinVEnabled);
         AltTabHook.SetScreenshotMonitorEnabled(PinnedStore.Settings.IslandLiveScreenshots);
         LauncherIndex.WarmUpAsync(PinnedStore);
@@ -682,8 +688,9 @@ internal sealed class ShellController : IDisposable
         }
         _statusPollTimer.Start();
         if (UsesAdaptiveLuminance() && !_isFullscreen) _luminanceTimer.Start();
-        _intelliHideTimer.Start();
+        SyncIntelliHideTimer();
         SampleLuminanceNow();
+        _luminanceDirty = false;
         TickIntelliHide(forceOverlapRefresh: true);
         BroadcastSystemIfChanged(force: true);
         BroadcastUiState();
@@ -712,14 +719,15 @@ internal sealed class ShellController : IDisposable
         ShellLogger.Info($"Fullscreen state changed -> {_isFullscreen}");
 
         foreach (var handler in _fullscreenHandlers) handler(_isFullscreen);
+        WindowTracker.SetPaused(_isFullscreen);
         if (_isFullscreen)
         {
             _intelliHideTimer.Stop();
             _luminanceTimer.Stop();
-            TooltipHud.HideImmediate();
-            DockPreview.HideImmediate();
-            FlyoutMenu.Hide();
-            StatusFlyout.CloseFlyout();
+            _tooltipHud?.HideImmediate();
+            _dockPreview?.HideImmediate();
+            _flyoutMenu?.Hide();
+            _statusFlyout?.CloseFlyout();
             _altTabWindow?.ForceHideImmediate();
             _launcherWindow?.ForceHideImmediate();
             _startMenuWindow?.ForceHideImmediate();
@@ -727,11 +735,27 @@ internal sealed class ShellController : IDisposable
         }
         else
         {
-            _intelliHideTimer.Start();
+            SyncIntelliHideTimer();
+            _luminanceDirty = true;
             if (UsesAdaptiveLuminance()) _luminanceTimer.Start();
             DynamicIsland.SetFullscreenHidden(false);
             DynamicIsland.EnsureTopmostWithoutActivating();
             TickIntelliHide(forceOverlapRefresh: true);
+        }
+    }
+
+    private void SyncIntelliHideTimer()
+    {
+        bool needTimer = !_disposed
+            && !_isFullscreen
+            && !string.Equals(PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
+        if (needTimer)
+        {
+            if (!_intelliHideTimer.IsEnabled) _intelliHideTimer.Start();
+        }
+        else
+        {
+            _intelliHideTimer.Stop();
         }
     }
 
@@ -1251,10 +1275,10 @@ internal sealed class ShellController : IDisposable
 
     private void OpenNativeWindowsFlyout(NativeWindowsFlyoutKind kind)
     {
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
         _launcherWindow?.ForceHideImmediate();
         _startMenuWindow?.ForceHideImmediate();
 
@@ -1265,10 +1289,10 @@ internal sealed class ShellController : IDisposable
 
     public void OpenSettingsWindow(int initialTabIndex = 0)
     {
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
         _launcherWindow?.ForceHideImmediate();
         _startMenuWindow?.ForceHideImmediate();
 
@@ -1330,10 +1354,10 @@ internal sealed class ShellController : IDisposable
         }
 
         PinnedStore.SaveSettings();
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
         _launcherWindow?.ForceHideImmediate();
         _startMenuWindow?.ForceHideImmediate();
 
@@ -1367,8 +1391,30 @@ internal sealed class ShellController : IDisposable
         return wp.HasPalette ? wp : null;
     }
 
+    public double GetGlassOpacityScale() => Math.Clamp(PinnedStore.Settings.GlassOpacity, 70, 100) / 100.0;
+
+    private byte ScaleGlassAlpha(byte baseAlpha)
+    {
+        double scale = GetGlassOpacityScale();
+        return (byte)Math.Clamp((int)Math.Round(baseAlpha * scale), 110, 255);
+    }
+
     public bool TryGetWallpaperAccent(bool isDark, out System.Windows.Media.Color accent)
     {
+        string customHex = (PinnedStore.Settings.CustomAccentHex ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(customHex))
+        {
+            try
+            {
+                if (System.Windows.Media.ColorConverter.ConvertFromString(customHex) is System.Windows.Media.Color customColor)
+                {
+                    accent = customColor;
+                    return true;
+                }
+            }
+            catch { }
+        }
+
         var wp = GetActiveWallpaperPalette();
         if (wp == null)
         {
@@ -1384,27 +1430,73 @@ internal sealed class ShellController : IDisposable
         var wp = GetActiveWallpaperPalette();
         if (wp == null)
         {
-            brush = null!;
-            return false;
+            if (Math.Clamp(PinnedStore.Settings.GlassOpacity, 70, 100) >= 100)
+            {
+                brush = null!;
+                return false;
+            }
+            brush = new System.Windows.Media.LinearGradientBrush(
+                isDark
+                    ? new System.Windows.Media.GradientStopCollection
+                    {
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF8), 0x15, 0x16, 0x1B), 0.00),
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF6), 0x1B, 0x1D, 0x24), 0.52),
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF4), 0x22, 0x24, 0x2C), 1.00),
+                    }
+                    : new System.Windows.Media.GradientStopCollection
+                    {
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF8), 0xF5, 0xF6, 0xF9), 0.00),
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF6), 0xEE, 0xF0, 0xF5), 0.52),
+                        new(System.Windows.Media.Color.FromArgb(ScaleGlassAlpha(0xF4), 0xE6, 0xE9, 0xF0), 1.00),
+                    },
+                new System.Windows.Point(0, 0),
+                new System.Windows.Point(0, 1));
+            brush.Freeze();
+            return true;
         }
+        static System.Windows.Media.Color WithAlpha(System.Windows.Media.Color c, byte a) =>
+            System.Windows.Media.Color.FromArgb(a, c.R, c.G, c.B);
         brush = new System.Windows.Media.LinearGradientBrush(
             isDark
                 ? new System.Windows.Media.GradientStopCollection
                 {
-                    new(wp.SurfaceDarkTop, 0.00),
-                    new(wp.SurfaceDarkMid, 0.52),
-                    new(wp.SurfaceDarkBot, 1.00),
+                    new(WithAlpha(wp.SurfaceDarkTop, ScaleGlassAlpha(wp.SurfaceDarkTop.A)), 0.00),
+                    new(WithAlpha(wp.SurfaceDarkMid, ScaleGlassAlpha(wp.SurfaceDarkMid.A)), 0.52),
+                    new(WithAlpha(wp.SurfaceDarkBot, ScaleGlassAlpha(wp.SurfaceDarkBot.A)), 1.00),
                 }
                 : new System.Windows.Media.GradientStopCollection
                 {
-                    new(wp.SurfaceLightTop, 0.00),
-                    new(wp.SurfaceLightMid, 0.52),
-                    new(wp.SurfaceLightBot, 1.00),
+                    new(WithAlpha(wp.SurfaceLightTop, ScaleGlassAlpha(wp.SurfaceLightTop.A)), 0.00),
+                    new(WithAlpha(wp.SurfaceLightMid, ScaleGlassAlpha(wp.SurfaceLightMid.A)), 0.52),
+                    new(WithAlpha(wp.SurfaceLightBot, ScaleGlassAlpha(wp.SurfaceLightBot.A)), 1.00),
                 },
             new System.Windows.Point(0, 0),
             new System.Windows.Point(0, 1));
         brush.Freeze();
         return true;
+    }
+
+    public void SetCustomAccentHex(string hex)
+    {
+        string normalized = (hex ?? string.Empty).Trim();
+        if (string.Equals(PinnedStore.Settings.CustomAccentHex, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        PinnedStore.Settings.CustomAccentHex = normalized;
+        PinnedStore.SaveSettings();
+        RefreshWallpaperPaletteSurfaces();
+        BroadcastUiState();
+    }
+
+    public void SetGlassOpacity(int percent, bool save = true)
+    {
+        int clamped = Math.Clamp(percent, 70, 100);
+        bool changed = PinnedStore.Settings.GlassOpacity != clamped;
+        PinnedStore.Settings.GlassOpacity = clamped;
+        if (save) PinnedStore.SaveSettings();
+        if (changed)
+        {
+            RefreshWallpaperPaletteSurfaces();
+            BroadcastUiState();
+        }
     }
 
     public void SetAutoCheckUpdates(bool enabled)
@@ -1431,13 +1523,17 @@ internal sealed class ShellController : IDisposable
     private void OnWallpaperChanged()
     {
         if (_disposed) return;
+        _luminanceDirty = true;
         SampleLuminanceNow();
+        _luminanceDirty = false;
         BroadcastUiState();
         _dispatcher.InvokeAsync(async () =>
         {
             await Task.Delay(350);
             if (_disposed) return;
+            _luminanceDirty = true;
             SampleLuminanceNow();
+            _luminanceDirty = false;
             BroadcastUiState();
         });
     }
@@ -1464,15 +1560,18 @@ internal sealed class ShellController : IDisposable
         PinnedStore.SaveSettings();
         DynamicIsland.ApplyTheme(theme);
         foreach (var refresh in _surfaceRefreshers) refresh();
+        _luminanceDirty = true;
         if (UsesAdaptiveLuminance() && !_isFullscreen)
         {
             _luminanceTimer.Start();
             SampleLuminanceNow();
+            _luminanceDirty = false;
         }
         else
         {
             _luminanceTimer.Stop();
         }
+        RefreshWallpaperPaletteSurfaces();
         BroadcastUiState();
     }
 
@@ -1483,6 +1582,7 @@ internal sealed class ShellController : IDisposable
         PinnedStore.SaveSettings();
         bool reserveBottom = string.Equals(PinnedStore.Settings.DockMode, "always", StringComparison.OrdinalIgnoreCase);
         _setBottomDockAppBarReserve?.Invoke(reserveBottom);
+        SyncIntelliHideTimer();
         TickIntelliHide(forceOverlapRefresh: true);
         WorkAreaGuard.ClampAllVisibleWindows();
         BroadcastUiState();
@@ -1651,9 +1751,9 @@ internal sealed class ShellController : IDisposable
         NativeOpenWidgetGalleryRequested?.Invoke();
     }
 
-    public CustomWidgetDefinition SaveCustomWidget(CustomWidgetDefinition def, string rawJson, bool addToDesktop)
+    public CustomWidgetDefinition SaveCustomWidget(CustomWidgetDefinition def, string rawJson, bool addToDesktop, bool allowOverwriteExisting = true)
     {
-        var saved = CustomWidgets.Save(def, rawJson);
+        var saved = CustomWidgets.Save(def, rawJson, allowOverwriteExisting);
         if (addToDesktop && !string.IsNullOrEmpty(saved.Id))
         {
             PinnedStore.Settings.ActiveWidgets ??= new List<string>(DefaultStarterWidgets);
@@ -1764,6 +1864,34 @@ internal sealed class ShellController : IDisposable
         BroadcastUiState();
     }
 
+    public void SetLauncherHotkey(string preset)
+    {
+        string normalized = preset switch
+        {
+            "Ctrl+Space" => "Ctrl+Space",
+            "Ctrl+Shift+Space" => "Ctrl+Shift+Space",
+            "Alt+Shift+Space" => "Alt+Shift+Space",
+            _ => "Alt+Space",
+        };
+        if (string.Equals(PinnedStore.Settings.LauncherHotkey, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        PinnedStore.Settings.LauncherHotkey = normalized;
+        PinnedStore.SaveSettings();
+        if (PinnedStore.Settings.LauncherEnabled)
+        {
+            _setLauncherHotkeyHandler?.Invoke(true);
+        }
+        BroadcastUiState();
+    }
+
+    public void SetHideSecondaryTaskbars(bool hide)
+    {
+        if (PinnedStore.Settings.HideSecondaryTaskbars == hide) return;
+        PinnedStore.Settings.HideSecondaryTaskbars = hide;
+        PinnedStore.SaveSettings();
+        TaskbarGuard.SetHideSecondaryTaskbars(hide);
+        BroadcastUiState();
+    }
+
     public void SetCustomStartMenuEnabled(bool enabled)
     {
         PinnedStore.Settings.CustomStartMenuEnabled = enabled;
@@ -1805,6 +1933,21 @@ internal sealed class ShellController : IDisposable
         BroadcastUiState();
     }
 
+    public void SetClipboardHotkey(string preset)
+    {
+        string normalized = preset switch
+        {
+            "Ctrl+Shift+V" => "Ctrl+Shift+V",
+            "Alt+V" => "Alt+V",
+            _ => "Win+V",
+        };
+        if (string.Equals(PinnedStore.Settings.ClipboardHotkey, normalized, StringComparison.OrdinalIgnoreCase)) return;
+        PinnedStore.Settings.ClipboardHotkey = normalized;
+        PinnedStore.SaveSettings();
+        AltTabHook.SetClipboardHotkey(normalized);
+        BroadcastUiState();
+    }
+
     public void SetShowPhoneCompanion(bool show)
     {
         PinnedStore.Settings.ShowPhoneCompanion = show;
@@ -1832,10 +1975,10 @@ internal sealed class ShellController : IDisposable
     private void HandleDisplayConfigurationChanged()
     {
         if (_disposed) return;
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
         _launcherWindow?.ForceHideImmediate();
         _startMenuWindow?.ForceHideImmediate();
 
@@ -1847,7 +1990,9 @@ internal sealed class ShellController : IDisposable
 
         TickIntelliHide(forceOverlapRefresh: true);
         WorkAreaGuard.ClampAllVisibleWindows();
+        _luminanceDirty = true;
         SampleLuminanceNow();
+        _luminanceDirty = false;
         BroadcastUiState();
         if (_settingsWindow is { IsVisible: true }) _settingsWindow.RefreshView();
     }
@@ -1875,10 +2020,10 @@ internal sealed class ShellController : IDisposable
         if (_disposed) return;
         AppBarManager.ApplySizePresets(PinnedStore.Settings.TopBarSize, PinnedStore.Settings.DockSize);
 
-        TooltipHud.HideImmediate();
-        DockPreview.HideImmediate();
-        FlyoutMenu.Hide();
-        StatusFlyout.CloseFlyout();
+        _tooltipHud?.HideImmediate();
+        _dockPreview?.HideImmediate();
+        _flyoutMenu?.Hide();
+        _statusFlyout?.CloseFlyout();
 
         if (topBarChanged)
         {
@@ -1926,11 +2071,19 @@ internal sealed class ShellController : IDisposable
         BroadcastSystemIfChanged(force: true);
     }
 
+    internal bool ResolveEffectiveDarkTheme()
+    {
+        string theme = PinnedStore.Settings.Theme ?? "adaptive";
+        if (string.Equals(theme, "light", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.Equals(theme, "dark", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(theme, "scrim", StringComparison.OrdinalIgnoreCase)) return true;
+        return !SystemStatusService.ReadSystemUsesLightTheme();
+    }
+
     private bool ResolvePopupDarkTheme(bool fromTop)
     {
         _ = fromTop;
-        if (PinnedStore.Settings.Theme == "light") return false;
-        return !SystemStatusService.ReadSystemUsesLightTheme();
+        return ResolveEffectiveDarkTheme();
     }
 
     internal double GetTopBarBottomDip() =>

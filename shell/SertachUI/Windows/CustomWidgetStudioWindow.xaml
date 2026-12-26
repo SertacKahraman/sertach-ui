@@ -19,7 +19,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Thumb">
-                        <Border CornerRadius="3" Background="#3AFFFFFF" Margin="1" />
+                        <Border CornerRadius="3" Background="{DynamicResource StudioScrollThumbBrush}" Margin="1" />
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -94,7 +94,8 @@
             </Grid.RenderTransform>
 
             <!-- Decoupled sibling shadow keeps editor text razor-sharp -->
-            <Border CornerRadius="22"
+            <Border x:Name="ShellShadowBorder"
+                    CornerRadius="22"
                     Background="#F214151A"
                     IsHitTestVisible="False">
                 <Border.Effect>

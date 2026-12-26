@@ -351,45 +351,51 @@
                     </ScrollViewer>
 
                     <!-- Floating Bottom-Right Toast Pill -->
-                    <Border x:Name="ToastBanner"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Bottom"
-                            Margin="0,0,24,20"
-                            Padding="14,9,14,9"
-                            CornerRadius="8"
-                            BorderThickness="1"
-                            Visibility="Collapsed"
-                            Opacity="0"
-                            IsHitTestVisible="False"
-                            MaxWidth="380"
-                            RenderTransformOrigin="0.5,1">
-                        <Border.RenderTransform>
+                    <Grid x:Name="ToastBanner"
+                          HorizontalAlignment="Right"
+                          VerticalAlignment="Bottom"
+                          Margin="0,0,24,20"
+                          Visibility="Collapsed"
+                          Opacity="0"
+                          IsHitTestVisible="False"
+                          MaxWidth="380"
+                          RenderTransformOrigin="0.5,1">
+                        <Grid.RenderTransform>
                             <TransformGroup>
                                 <ScaleTransform x:Name="ToastScaleTransform" ScaleX="1" ScaleY="1" />
                                 <TranslateTransform x:Name="ToastSlideTransform" X="0" Y="14" />
                             </TransformGroup>
-                        </Border.RenderTransform>
-                        <Border.Effect>
-                            <DropShadowEffect BlurRadius="18"
-                                              ShadowDepth="6"
-                                              Direction="270"
-                                              Opacity="0.28"
-                                              Color="Black" />
-                        </Border.Effect>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock x:Name="ToastGlyph"
-                                       Text="&#xE73E;"
-                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="12"
-                                       VerticalAlignment="Center"
-                                       Margin="0,0,9,0" />
-                            <TextBlock x:Name="ToastText"
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="12.5"
-                                       TextWrapping="Wrap"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Border>
+                        </Grid.RenderTransform>
+                        <Border CornerRadius="8"
+                                Background="{Binding Background, ElementName=ToastPillBorder}"
+                                IsHitTestVisible="False">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="18"
+                                                  ShadowDepth="6"
+                                                  Direction="270"
+                                                  Opacity="0.28"
+                                                  Color="Black" />
+                            </Border.Effect>
+                        </Border>
+                        <Border x:Name="ToastPillBorder"
+                                Padding="14,9,14,9"
+                                CornerRadius="8"
+                                BorderThickness="1">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="ToastGlyph"
+                                           Text="&#xE73E;"
+                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                           FontSize="12"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,9,0" />
+                                <TextBlock x:Name="ToastText"
+                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                           FontSize="12.5"
+                                           TextWrapping="Wrap"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Border>
         </Grid>

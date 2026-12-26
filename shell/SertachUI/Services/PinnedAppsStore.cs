@@ -73,11 +73,12 @@ internal sealed class PinnedAppsStore
         PinnedApps = ImportWindowsPinnedTaskbarApps();
         if (PinnedApps.Count == 0)
         {
+            string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
             PinnedApps.Add(new PinnedAppRecord
             {
-                Id = NormalizeId(@"C:\Windows\explorer.exe"),
+                Id = NormalizeId(explorerExe),
                 Name = Loc.T("system.fileExplorer"),
-                ExecutablePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                ExecutablePath = explorerExe,
             });
         }
         SavePinned();

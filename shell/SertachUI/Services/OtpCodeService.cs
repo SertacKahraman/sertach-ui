@@ -32,15 +32,15 @@ internal sealed class OtpCodeService : IDisposable
         RegexOptions.Compiled);
 
     private static readonly Regex CodeRegex = new(
-        @"(?<![+\d\.\-:/])\b(\d{3}[\s\-]\d{3}|\d{4,8})\b(?![\d\.\-:/%₺$€£])",
+        @"(?<![+\d\.\-:/])\b(\d{3}[\s\-]\d{3}|\d{4,8})\b(?!(?:\.(?=\d)|[\d\-:/%₺$€£]))",
         RegexOptions.Compiled);
 
     private static readonly Regex PrefixedNumericCodeRegex = new(
-        @"(?<![A-Za-z0-9+\.\-:/@])\b[A-Z]{1,3}-(\d{4,8})\b(?![\d\.\-:/%₺$€£])",
+        @"(?<![A-Za-z0-9+\.\-:/@])\b[A-Z]{1,3}-(\d{4,8})\b(?!(?:\.(?=\d)|[\d\-:/%₺$€£]))",
         RegexOptions.Compiled);
 
     private static readonly Regex AlphanumericCodeRegex = new(
-        @"(?<![A-Za-z0-9+\.\-:/@])\b([A-Z0-9]{3,4}-[A-Z0-9]{3,4}|[A-Z0-9]{5,8})\b(?![A-Za-z0-9\.\-:/%₺$€£@])",
+        @"(?<![A-Za-z0-9+\.\-:/@])\b([A-Z0-9]{3,4}-[A-Z0-9]{3,4}|[A-Z0-9]{5,8})\b(?!(?:\.(?=\d)|[A-Za-z0-9\-:/%₺$€£@]))",
         RegexOptions.Compiled);
 
     private static readonly HashSet<string> AlphanumericNoiseTokens = new(StringComparer.Ordinal)

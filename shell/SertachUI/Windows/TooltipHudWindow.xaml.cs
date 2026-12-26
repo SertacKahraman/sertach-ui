@@ -423,15 +423,20 @@ public partial class TooltipHudWindow : Window
         InvalidateMeasure();
         UpdateLayout();
 
-        double w = ActualWidth > 0 ? ActualWidth : 140;
-        double h = ActualHeight > 0 ? ActualHeight : 32;
+        const double shadowMargin = 16.0;
+        double w = ActualWidth > 0 ? ActualWidth : 140 + shadowMargin * 2;
+        double h = ActualHeight > 0 ? ActualHeight : 32 + shadowMargin * 2;
+        double visW = Math.Max(40, w - shadowMargin * 2);
+        double visH = Math.Max(20, h - shadowMargin * 2);
         double minX = mon.DipLeft + 10;
         double minY = mon.DipTop + 10;
 
-        Left = Math.Clamp(anchorDipX - w / 2.0, minX, Math.Max(minX, mon.DipRight - w - 10));
-        Top = placeBelow
-            ? Math.Clamp(barEdgeDipY + gapDip, minY, Math.Max(minY, mon.DipBottom - h - 10))
-            : Math.Max(minY, barEdgeDipY - h - gapDip);
+        double visLeft = Math.Clamp(anchorDipX - visW / 2.0, minX, Math.Max(minX, mon.DipRight - visW - 10));
+        double visTop = placeBelow
+            ? Math.Clamp(barEdgeDipY + gapDip, minY, Math.Max(minY, mon.DipBottom - visH - 10))
+            : Math.Max(minY, barEdgeDipY - visH - gapDip);
+        Left = visLeft - shadowMargin;
+        Top = visTop - shadowMargin;
     }
 
     private static Style CreateCleanButtonStyle()

@@ -531,8 +531,16 @@ public partial class NativeTopBarWindow : Window
         Win32Native.UnregisterHotKey(_hwnd, LauncherHotkeyId);
         if (enabled)
         {
-            bool ok = Win32Native.RegisterHotKey(_hwnd, LauncherHotkeyId, Win32Native.MOD_ALT, Win32Native.VK_SPACE);
-            ShellLogger.Info($"Launcher hotkey (Alt+Space) registered={ok}");
+            string preset = _controller.PinnedStore.Settings.LauncherHotkey ?? "Alt+Space";
+            uint mods = preset switch
+            {
+                "Ctrl+Space" => Win32Native.MOD_CONTROL | Win32Native.MOD_NOREPEAT,
+                "Ctrl+Shift+Space" => Win32Native.MOD_CONTROL | Win32Native.MOD_SHIFT | Win32Native.MOD_NOREPEAT,
+                "Alt+Shift+Space" => Win32Native.MOD_ALT | Win32Native.MOD_SHIFT | Win32Native.MOD_NOREPEAT,
+                _ => Win32Native.MOD_ALT | Win32Native.MOD_NOREPEAT,
+            };
+            bool ok = Win32Native.RegisterHotKey(_hwnd, LauncherHotkeyId, mods, Win32Native.VK_SPACE);
+            ShellLogger.Info($"Launcher hotkey ({preset}) registered={ok}");
         }
     }
 

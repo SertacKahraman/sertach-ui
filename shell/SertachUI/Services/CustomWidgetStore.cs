@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -77,7 +79,18 @@ internal sealed class CustomWidgetDefinition
 /// </summary>
 internal sealed class CustomWidgetStore
 {
+    public const int MaxJsonBytes = 64 * 1024;
     private const int MaxNestingDepth = 8;
+    private const int MaxTotalElements = 128;
+
+    private static readonly HashSet<string> ReservedWindowsNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    };
+
+    private static readonly Regex SafeMsSettingsRegex = new(@"^ms-settings:[a-zA-Z0-9\-_]+$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly JsonSerializerOptions ReadOptions = new()
     {
@@ -126,6 +139,12 @@ internal sealed class CustomWidgetStore
             {
                 try
                 {
+                    var fi = new FileInfo(file);
+                    if (fi.Length > MaxJsonBytes)
+                    {
+                        ShellLogger.Info($"Skipped oversized custom widget '{fi.Name}' ({fi.Length} bytes > {MaxJsonBytes}).");
+                        continue;
+                    }
                     string raw = File.ReadAllText(file, Utf8NoBom);
                     if (!TryParseJson(raw, out var def, out string? error) || def == null)
                     {
@@ -157,12 +176,23 @@ internal sealed class CustomWidgetStore
     public bool TryGet(string id, out CustomWidgetDefinition def) =>
         _items.TryGetValue(id, out def!);
 
-    public CustomWidgetDefinition Save(CustomWidgetDefinition def, string rawJson)
+    public CustomWidgetDefinition Save(CustomWidgetDefinition def, string rawJson, bool allowOverwriteExisting = true)
     {
         EnsureDirectory();
-        string desiredId = string.IsNullOrWhiteSpace(def.Id)
-            ? MakeUniqueId(def.Name ?? "widget")
-            : NormalizeId(def.Id, SanitizeSlug(def.Name ?? "widget"));
+        string? previousPath = def.FilePath;
+        string desiredId;
+        if (string.IsNullOrWhiteSpace(def.Id))
+        {
+            desiredId = MakeUniqueId(def.Name ?? "widget");
+        }
+        else
+        {
+            desiredId = NormalizeId(def.Id, SanitizeSlug(def.Name ?? "widget"));
+            if (!allowOverwriteExisting && _items.ContainsKey(desiredId))
+            {
+                desiredId = MakeUniqueId(desiredId["custom:".Length..]);
+            }
+        }
 
         def.Id = desiredId;
         string slug = desiredId["custom:".Length..];
@@ -189,7 +219,17 @@ internal sealed class CustomWidgetStore
             toWrite = JsonSerializer.Serialize(def, WriteOptions);
         }
 
-        File.WriteAllText(path, toWrite + "\n", Utf8NoBom);
+        string tmpPath = path + ".tmp";
+        File.WriteAllText(tmpPath, toWrite + "\n", Utf8NoBom);
+        File.Move(tmpPath, path, overwrite: true);
+
+        if (!string.IsNullOrWhiteSpace(previousPath)
+            && !string.Equals(Path.GetFullPath(previousPath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)
+            && File.Exists(previousPath))
+        {
+            try { File.Delete(previousPath); } catch { }
+        }
+
         def.FilePath = path;
         def.RawJson = toWrite;
         _items[desiredId] = def;
@@ -260,18 +300,63 @@ internal sealed class CustomWidgetStore
         return s is "2x1" or "2x2" ? s : "1x1";
     }
 
+    public static bool IsBlockedIpAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)
+            || ip.Equals(IPAddress.None) || ip.Equals(IPAddress.IPv6None))
+            return true;
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 0) return true;                          // 0.0.0.0/8
+            if (b[0] == 10) return true;                         // 10.0.0.0/8
+            if (b[0] == 100 && b[1] is >= 64 and <= 127) return true; // CGNAT 100.64.0.0/10
+            if (b[0] == 127) return true;                        // 127.0.0.0/8
+            if (b[0] == 169 && b[1] == 254) return true;         // link-local / cloud metadata
+            if (b[0] == 172 && b[1] is >= 16 and <= 31) return true;  // 172.16.0.0/12
+            if (b[0] == 192 && b[1] == 168) return true;         // 192.168.0.0/16
+            if (b[0] >= 224) return true;                        // multicast & reserved
+            return false;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || ip.IsIPv6Teredo)
+                return true;
+            var b = ip.GetAddressBytes();
+            if ((b[0] & 0xFE) == 0xFC) return true;              // ULA fc00::/7
+            return false;
+        }
+
+        return true;
+    }
+
     public static bool IsSafeHttpUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
-        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+
+        string host = uri.DnsSafeHost.Trim().TrimEnd('.').ToLowerInvariant();
+        if (string.IsNullOrEmpty(host)) return false;
+        if (host is "localhost" || host.EndsWith(".local", StringComparison.Ordinal)
+            || host.EndsWith(".localhost", StringComparison.Ordinal)
+            || host.EndsWith(".internal", StringComparison.Ordinal))
+            return false;
+
+        if (IPAddress.TryParse(host, out var ip) && IsBlockedIpAddress(ip))
+            return false;
+
+        return true;
     }
 
     public static bool IsSafeActionUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
         string trimmed = url.Trim();
-        if (trimmed.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase)) return true;
+        if (SafeMsSettingsRegex.IsMatch(trimmed)) return true;
         return IsSafeHttpUrl(trimmed);
     }
 
@@ -281,7 +366,13 @@ internal sealed class CustomWidgetStore
         error = null;
         if (string.IsNullOrWhiteSpace(json))
         {
-            error = "JSON is empty.";
+            error = Loc.T("customWidget.err.empty");
+            return false;
+        }
+
+        if (Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
+        {
+            error = Loc.T("customWidget.err.tooLarge", MaxJsonBytes / 1024);
             return false;
         }
 
@@ -298,13 +389,13 @@ internal sealed class CustomWidgetStore
 
         if (parsed == null)
         {
-            error = "JSON root must be an object.";
+            error = Loc.T("customWidget.err.rootObject");
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(parsed.Name))
         {
-            error = "Missing required field: \"name\".";
+            error = Loc.T("customWidget.err.missingName");
             return false;
         }
 
@@ -312,7 +403,7 @@ internal sealed class CustomWidgetStore
         if (!string.IsNullOrWhiteSpace(parsed.Size)
             && !string.Equals(parsed.Size.Trim().ToLowerInvariant().Replace('×', 'x'), normSize, StringComparison.Ordinal))
         {
-            error = "\"size\" must be \"1x1\", \"2x1\", or \"2x2\".";
+            error = Loc.T("customWidget.err.invalidSize");
             return false;
         }
         parsed.Size = normSize;
@@ -321,7 +412,7 @@ internal sealed class CustomWidgetStore
         {
             if (!IsSafeHttpUrl(parsed.Source.Url))
             {
-                error = "\"source.url\" must use http:// or https://.";
+                error = Loc.T("customWidget.err.invalidSourceUrl");
                 return false;
             }
             parsed.Source.IntervalSec = Math.Clamp(parsed.Source.IntervalSec <= 0 ? 60 : parsed.Source.IntervalSec, 15, 3600);
@@ -329,11 +420,12 @@ internal sealed class CustomWidgetStore
 
         if (parsed.Elements == null || parsed.Elements.Count == 0)
         {
-            error = "\"elements\" must contain at least one item.";
+            error = Loc.T("customWidget.err.emptyElements");
             return false;
         }
 
-        if (!ValidateElements(parsed.Elements, 0, out error))
+        int totalElements = 0;
+        if (!ValidateElements(parsed.Elements, 0, ref totalElements, out error))
         {
             return false;
         }
@@ -343,21 +435,39 @@ internal sealed class CustomWidgetStore
         return true;
     }
 
-    private static bool ValidateElements(List<CustomWidgetElement> elements, int depth, out string? error)
+    private static bool ValidateElements(List<CustomWidgetElement> elements, int depth, ref int totalCount, out string? error)
     {
         error = null;
         if (depth > MaxNestingDepth)
         {
-            error = $"Maximum element nesting depth ({MaxNestingDepth}) exceeded.";
+            error = Loc.T("customWidget.err.maxDepth", MaxNestingDepth);
             return false;
         }
 
         foreach (var el in elements)
         {
+            if (++totalCount > MaxTotalElements)
+            {
+                error = Loc.T("customWidget.err.maxElements", MaxTotalElements);
+                return false;
+            }
+
             string t = (el.Type ?? string.Empty).Trim().ToLowerInvariant();
             if (t is not ("text" or "row" or "stack" or "progress" or "badge" or "button" or "divider" or "spacer" or "ring" or "card" or "dot"))
             {
-                error = $"Unknown element type: \"{el.Type}\".";
+                error = Loc.T("customWidget.err.unknownType", el.Type ?? string.Empty);
+                return false;
+            }
+
+            if ((el.Radius.HasValue && (!double.IsFinite(el.Radius.Value) || el.Radius.Value < 0 || el.Radius.Value > 64))
+                || (el.Width.HasValue && (!double.IsFinite(el.Width.Value) || el.Width.Value < 0 || el.Width.Value > 330))
+                || (el.Height.HasValue && (!double.IsFinite(el.Height.Value) || el.Height.Value < 0 || el.Height.Value > 330))
+                || (el.Size.HasValue && (!double.IsFinite(el.Size.Value) || el.Size.Value < 0))
+                || (el.Gap.HasValue && (!double.IsFinite(el.Gap.Value) || el.Gap.Value < 0 || el.Gap.Value > 64))
+                || (el.Padding != null && el.Padding.Any(v => !double.IsFinite(v) || v < 0 || v > 48))
+                || (el.Margin != null && el.Margin.Any(v => !double.IsFinite(v) || v < -32 || v > 64)))
+            {
+                error = Loc.T("customWidget.err.invalidNumber");
                 return false;
             }
 
@@ -365,14 +475,14 @@ internal sealed class CustomWidgetStore
             {
                 if (!IsSafeActionUrl(el.Action.Value))
                 {
-                    error = "Button openUrl must use http://, https://, or ms-settings:.";
+                    error = Loc.T("customWidget.err.invalidActionUrl");
                     return false;
                 }
             }
 
             if (el.Items != null && el.Items.Count > 0)
             {
-                if (!ValidateElements(el.Items, depth + 1, out error))
+                if (!ValidateElements(el.Items, depth + 1, ref totalCount, out error))
                     return false;
             }
         }
@@ -409,7 +519,9 @@ internal sealed class CustomWidgetStore
             .Replace('ç', 'c').Replace('ö', 'o').Replace('ü', 'u');
         string slug = SlugRegex.Replace(lower, "-").Trim('-');
         if (slug.Length > 40) slug = slug[..40].Trim('-');
-        return string.IsNullOrEmpty(slug) ? "widget" : slug;
+        if (string.IsNullOrEmpty(slug)) return "widget";
+        if (ReservedWindowsNames.Contains(slug)) return $"w-{slug}";
+        return slug;
     }
 
     public static IReadOnlyList<(string Key, string Json)> GetStarterTemplates() =>

@@ -33,7 +33,8 @@ internal sealed class MediaSessionService : IDisposable
     private string? _activeHdLookupTrackKey;
     private bool _lastRawThumbWasBrowserLogo;
     private readonly Dictionary<string, (byte[] Bytes, string DataUrl, string AccentHex)> _hdArtworkCache = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _hdArtworkMissKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _hdLookupAttempts = new(StringComparer.Ordinal);
+    private const int MaxHdLookupAttempts = 3;
     private readonly Dictionary<string, (byte[] Bytes, string DataUrl)> _siteIconCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
@@ -71,11 +72,18 @@ internal sealed class MediaSessionService : IDisposable
         CurrentSessionChangedEventArgs args)
     {
         if (_disposed) return;
-        _dispatcher.BeginInvoke(async () =>
+        _ = _dispatcher.InvokeAsync(async () =>
         {
             if (_disposed) return;
-            AttachSession(_manager?.GetCurrentSession());
-            await RefreshMediaAsync(forceCheckThumbnail: true);
+            try
+            {
+                AttachSession(_manager?.GetCurrentSession());
+                await RefreshMediaAsync(forceCheckThumbnail: true);
+            }
+            catch (Exception ex)
+            {
+                ShellLogger.Error("MediaSessionService OnCurrentSessionChanged failed", ex);
+            }
         });
     }
 
@@ -119,7 +127,18 @@ internal sealed class MediaSessionService : IDisposable
         if (_disposed) return;
         // Always re-check thumbnail on MediaPropertiesChanged: Chrome/YouTube sends the new title first
         // with a temporary Chrome logo, then fires a second MediaPropertiesChanged once the cover finishes loading.
-        _dispatcher.BeginInvoke(async () => await RefreshMediaAsync(forceCheckThumbnail: true));
+        _ = _dispatcher.InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            try
+            {
+                await RefreshMediaAsync(forceCheckThumbnail: true);
+            }
+            catch (Exception ex)
+            {
+                ShellLogger.Error("MediaSessionService OnSessionMediaUpdated failed", ex);
+            }
+        });
     }
 
     private void OnSessionPlaybackUpdated(
@@ -127,7 +146,18 @@ internal sealed class MediaSessionService : IDisposable
         PlaybackInfoChangedEventArgs args)
     {
         if (_disposed) return;
-        _dispatcher.BeginInvoke(async () => await RefreshMediaAsync(forceCheckThumbnail: true));
+        _ = _dispatcher.InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            try
+            {
+                await RefreshMediaAsync(forceCheckThumbnail: true);
+            }
+            catch (Exception ex)
+            {
+                ShellLogger.Error("MediaSessionService OnSessionPlaybackUpdated failed", ex);
+            }
+        });
     }
 
     private void OnSessionTimelineUpdated(
@@ -432,7 +462,8 @@ internal sealed class MediaSessionService : IDisposable
 
     private void TriggerHdArtworkUpgrade(string trackKey, string title, string artist, string? sourceAumid)
     {
-        if (_disposed || _hdArtworkCache.ContainsKey(trackKey) || _hdArtworkMissKeys.Contains(trackKey)) return;
+        if (_disposed || _hdArtworkCache.ContainsKey(trackKey)
+            || (_hdLookupAttempts.TryGetValue(trackKey, out int attempts) && attempts >= MaxHdLookupAttempts)) return;
         // Never cancel an already running HD artwork download for the SAME track when a low-res browser thumbnail arrives!
         if (_hdLookupCts != null && !_hdLookupCts.IsCancellationRequested
             && string.Equals(_activeHdLookupTrackKey, trackKey, StringComparison.Ordinal))
@@ -463,8 +494,10 @@ internal sealed class MediaSessionService : IDisposable
                     {
                         await _dispatcher.InvokeAsync(() =>
                         {
-                            if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
-                            _hdArtworkMissKeys.Add(trackKey);
+                            if (_hdLookupAttempts.Count >= 64) _hdLookupAttempts.Clear();
+                            int nextAttempt = _hdLookupAttempts.TryGetValue(trackKey, out int cur) ? cur + 1 : 1;
+                            _hdLookupAttempts[trackKey] = nextAttempt;
+                            ShellLogger.Info($"MediaSessionService: no artwork/favicon for '{title}' (attempt {nextAttempt}/{MaxHdLookupAttempts})");
                         });
                     }
                     return;
@@ -549,8 +582,8 @@ internal sealed class MediaSessionService : IDisposable
 
                         _cachedSiteIconPngBytes = cachedIcon.Bytes;
                         _cachedSiteIconDataUrl = cachedIcon.DataUrl;
-                        if (_hdArtworkMissKeys.Count >= 64) _hdArtworkMissKeys.Clear();
-                        _hdArtworkMissKeys.Add(trackKey);
+                        if (_hdLookupAttempts.Count >= 64) _hdLookupAttempts.Clear();
+                        _hdLookupAttempts[trackKey] = MaxHdLookupAttempts;
                         Current = new MediaSessionDto
                         {
                             HasMedia = Current.HasMedia,
@@ -1027,7 +1060,7 @@ internal sealed class MediaSessionService : IDisposable
 
     private static string FormatSourceAppName(string? aumid)
     {
-        if (string.IsNullOrWhiteSpace(aumid)) return "Medya";
+        if (string.IsNullOrWhiteSpace(aumid)) return Loc.T("media.defaultSource");
         string lower = aumid.ToLowerInvariant();
         if (lower.Contains("spotify")) return "Spotify";
         if (lower.Contains("chrome")) return "Chrome";

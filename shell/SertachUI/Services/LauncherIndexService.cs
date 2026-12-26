@@ -398,7 +398,7 @@ internal sealed class LauncherIndexService
         return result;
     }
 
-    public IReadOnlyList<LauncherEntry> Search(string rawQuery, int maxResults = 16)
+    public IReadOnlyList<LauncherEntry> Search(string rawQuery, int maxResults = 16, CurrencyRatesCache? currencyCache = null)
     {
         string query = (rawQuery ?? string.Empty).Trim();
         var results = new List<LauncherEntry>(maxResults);
@@ -414,6 +414,19 @@ internal sealed class LauncherIndexService
                 TargetPath = calcValue,
                 Kind = LauncherItemKind.Calculator,
                 FallbackGlyph = "\uE8EF",
+                IconCacheKey = "glyph:calc",
+            });
+        }
+        else if (LauncherConverterService.TryConvert(query, currencyCache, out var conv))
+        {
+            results.Add(new LauncherEntry
+            {
+                Id = "convert:result",
+                Name = conv.DisplayValue,
+                Subtitle = conv.Subtitle,
+                TargetPath = conv.CopyValue,
+                Kind = LauncherItemKind.Calculator,
+                FallbackGlyph = conv.Glyph,
                 IconCacheKey = "glyph:calc",
             });
         }
@@ -476,6 +489,102 @@ internal sealed class LauncherIndexService
         });
 
         return results;
+    }
+
+    public List<LauncherEntry> SearchLocalFiles(string rawQuery, int maxResults = 6, CancellationToken ct = default)
+    {
+        string query = (rawQuery ?? string.Empty).Trim();
+        string normQuery = NormalizeForSearch(query);
+        if (normQuery.Length < 2) return new List<LauncherEntry>();
+
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] roots =
+        [
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Path.Combine(userProfile, "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+        ];
+
+        var skippedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "node_modules", ".git", "bin", "obj", ".vs", "$RECYCLE.BIN",
+        };
+
+        var scored = new List<(LauncherEntry Entry, int Score)>(32);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void ScanDir(string dir, int depth, ref int remaining)
+        {
+            if (ct.IsCancellationRequested || remaining <= 0 || depth > 2) return;
+            IEnumerable<string> entries;
+            try
+            {
+                entries = Directory.EnumerateFileSystemEntries(dir);
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (string fullPath in entries)
+            {
+                if (ct.IsCancellationRequested || remaining <= 0) return;
+                remaining--;
+
+                string name = Path.GetFileName(fullPath);
+                if (string.IsNullOrEmpty(name) || name.StartsWith('.')) continue;
+
+                FileAttributes attrs;
+                try
+                {
+                    attrs = File.GetAttributes(fullPath);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if ((attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                bool isDir = (attrs & FileAttributes.Directory) != 0;
+                if (isDir && skippedDirs.Contains(name)) continue;
+
+                string normName = NormalizeForSearch(name);
+                if (normName.Contains(normQuery, StringComparison.Ordinal) && seenPaths.Add(fullPath))
+                {
+                    string parent = Path.GetFileName(Path.GetDirectoryName(fullPath) ?? string.Empty);
+                    var entry = new LauncherEntry
+                    {
+                        Id = $"lfile:{fullPath}",
+                        Name = name,
+                        Subtitle = string.IsNullOrEmpty(parent) ? Loc.T(isDir ? "launcher.kind.folder" : "launcher.kind.file") : parent,
+                        TargetPath = fullPath,
+                        Kind = isDir ? LauncherItemKind.Folder : LauncherItemKind.File,
+                        FallbackGlyph = isDir ? "\uE8B7" : "\uE8A5",
+                        IconCacheKey = isDir ? "folder:generic" : fullPath,
+                    };
+                    int score = ComputeMatchScore(entry, normQuery);
+                    if (score > 0) scored.Add((entry, score));
+                }
+
+                if (isDir && depth < 2)
+                {
+                    ScanDir(fullPath, depth + 1, ref remaining);
+                }
+            }
+        }
+
+        foreach (string root in roots)
+        {
+            if (ct.IsCancellationRequested) break;
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            int budget = 400;
+            ScanDir(root, 0, ref budget);
+        }
+
+        scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+        return scored.Take(Math.Max(1, maxResults)).Select(x => x.Entry).ToList();
     }
 
     public ImageSource? TryGetCachedIcon(LauncherEntry entry)

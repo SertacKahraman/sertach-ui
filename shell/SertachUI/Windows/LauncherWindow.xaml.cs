@@ -189,6 +189,8 @@ public partial class LauncherWindow : Window
     private int _selectedIndex;
     private bool _suppressSearchEvent;
     private int _searchGen;
+    private int _fileSearchGen;
+    private CancellationTokenSource? _fileSearchCts;
     private int _homeBuiltGen = -1;
     private bool _homeBuiltDark;
     private string _homeBuiltLang = string.Empty;
@@ -284,6 +286,7 @@ public partial class LauncherWindow : Window
     public void ForceHideImmediate()
     {
         _deferredDeactivateTimer.Stop();
+        CancelPendingFileSearch();
         _openSeq++;
         _isOpen = false;
         _isClosing = false;
@@ -655,6 +658,7 @@ public partial class LauncherWindow : Window
     private void CloseAnimated(bool fromDeactivate = false)
     {
         _deferredDeactivateTimer.Stop();
+        CancelPendingFileSearch();
         _openSeq++;
         if (!_isOpen || _isClosing) return;
         _isOpen = false;
@@ -739,6 +743,13 @@ public partial class LauncherWindow : Window
     {
         _isDark = ResolveDarkTheme();
         ApplyThemeAndLabels();
+        if (IsVisible)
+        {
+            BuildSearchHints();
+            string q = SearchBox.Text ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(q)) RebuildSearchResults(q);
+            else PopulateAllApps();
+        }
     }
 
     private void ApplyThemeAndLabels()
@@ -757,6 +768,9 @@ public partial class LauncherWindow : Window
             ? wpGrad
             : p.ShellBg;
         ShellBorder.BorderBrush = p.ShellBorder;
+        Resources["LauncherScrollThumbBrush"] = Freeze(_isDark ? Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0x0F, 0x17, 0x2A));
+        Resources["LauncherScrollThumbHoverBrush"] = Freeze(_isDark ? Color.FromArgb(0x68, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x66, 0x0F, 0x17, 0x2A));
+        BackHomeGlyph.Foreground = p.PrimaryFg;
         SearchHeaderBorder.BorderBrush = p.Divider;
         HomeFooterBorder.BorderBrush = p.Divider;
         EscPill.Background = p.PillBg;
@@ -785,7 +799,7 @@ public partial class LauncherWindow : Window
         UserNameText.Text = user;
         UserInitialText.Text = string.IsNullOrEmpty(user) ? "U" : user[..1].ToUpper(Loc.Culture);
 
-        var avatarBmp = StartMenuWindow.LoadWindowsAccountPicture();
+        var avatarBmp = StartMenuWindow.TryGetCachedAccountPicture(out bool picLoaded);
         if (avatarBmp != null)
         {
             var imgBrush = new ImageBrush(avatarBmp) { Stretch = Stretch.UniformToFill };
@@ -798,6 +812,22 @@ public partial class LauncherWindow : Window
         {
             UserAvatarImageEllipse.Visibility = Visibility.Collapsed;
             UserAvatar.Visibility = Visibility.Visible;
+            if (!picLoaded)
+            {
+                _ = Task.Run(() =>
+                {
+                    var loaded = StartMenuWindow.LoadWindowsAccountPicture();
+                    if (loaded == null) return;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        var imgBrush = new ImageBrush(loaded) { Stretch = Stretch.UniformToFill };
+                        imgBrush.Freeze();
+                        UserAvatarImageEllipse.Fill = imgBrush;
+                        UserAvatarImageEllipse.Visibility = Visibility.Visible;
+                        UserAvatar.Visibility = Visibility.Collapsed;
+                    });
+                });
+            }
         }
 
         ProfilePopover.Background = p.PopoverBg;
@@ -1407,10 +1437,27 @@ public partial class LauncherWindow : Window
         }
     }
 
+    private void CancelPendingFileSearch()
+    {
+        _fileSearchGen++;
+        var cts = _fileSearchCts;
+        _fileSearchCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     private void RebuildSearchResults(string query)
     {
+        CancelPendingFileSearch();
         int gen = ++_searchGen;
-        var items = _controller.LauncherIndex.Search(query);
+        if (query.Trim().Length >= 3)
+        {
+            _ = _controller.Currency.EnsureFreshAsync(_controller.WidgetData.Data.CurrencyTarget);
+        }
+        var items = _controller.LauncherIndex.Search(query, 16, _controller.Currency.Current);
         _results.Clear();
         _results.AddRange(items);
         _resultVisuals.Clear();
@@ -1441,6 +1488,60 @@ public partial class LauncherWindow : Window
         ResultsScroll.ScrollToTop();
         UpdateResultSelectionVisuals(animate: false);
         PopulateDetailCard(_results[0], animate: true, gen);
+
+        string trimmed = query.Trim();
+        if (trimmed.Length >= 2)
+        {
+            var cts = new CancellationTokenSource();
+            _fileSearchCts = cts;
+            int fileGen = ++_fileSearchGen;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(90, cts.Token).ConfigureAwait(false);
+                    var found = _controller.LauncherIndex.SearchLocalFiles(trimmed, 6, cts.Token);
+                    if (cts.Token.IsCancellationRequested || found.Count == 0) return;
+                    await Dispatcher.BeginInvoke(() =>
+                    {
+                        if (fileGen != _fileSearchGen || gen != _searchGen || !_isOpen || _isClosing || !IsVisible) return;
+                        AppendLocalFileResults(found, gen);
+                    });
+                }
+                catch (OperationCanceledException) { }
+                catch { }
+            });
+        }
+    }
+
+    private void AppendLocalFileResults(List<LauncherEntry> found, int gen)
+    {
+        var existingPaths = new HashSet<string>(
+            _results.Where(r => !string.IsNullOrEmpty(r.TargetPath)).Select(r => r.TargetPath),
+            StringComparer.OrdinalIgnoreCase);
+
+        int insertAt = _results.FindIndex(r => r.Id == "web:search");
+        if (insertAt < 0) insertAt = _results.Count;
+
+        bool insertedAny = false;
+        foreach (var entry in found)
+        {
+            if (existingPaths.Contains(entry.TargetPath)) continue;
+            existingPaths.Add(entry.TargetPath);
+            int idx = insertAt;
+            _results.Insert(idx, entry);
+            var (el, visual) = BuildResultRow(entry, idx, gen);
+            _resultVisuals.Insert(idx, visual);
+            ResultsPanel.Children.Insert(idx, el);
+            insertAt++;
+            insertedAny = true;
+            if (_results.Count >= 22) break;
+        }
+
+        if (insertedAny)
+        {
+            UpdateResultSelectionVisuals(animate: false);
+        }
     }
 
     private (UIElement Element, ResultRowVisual Visual) BuildResultRow(LauncherEntry entry, int index, int gen)
@@ -1510,9 +1611,10 @@ public partial class LauncherWindow : Window
         };
         btn.MouseEnter += (_, _) =>
         {
-            if (_selectedIndex != index)
+            int curIdx = _results.IndexOf(entry);
+            if (curIdx >= 0 && _selectedIndex != curIdx)
             {
-                _selectedIndex = index;
+                _selectedIndex = curIdx;
                 UpdateResultSelectionVisuals(animate: true);
                 PopulateDetailCard(entry, animate: true, _searchGen);
             }
@@ -1520,9 +1622,10 @@ public partial class LauncherWindow : Window
         btn.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
-            if (_selectedIndex != index)
+            int curIdx = _results.IndexOf(entry);
+            if (curIdx >= 0 && _selectedIndex != curIdx)
             {
-                _selectedIndex = index;
+                _selectedIndex = curIdx;
                 UpdateResultSelectionVisuals(animate: true);
                 PopulateDetailCard(entry, animate: true, _searchGen);
             }
@@ -2037,13 +2140,7 @@ public partial class LauncherWindow : Window
         CloseAnimated(fromDeactivate: true);
     }
 
-    private bool ResolveDarkTheme()
-    {
-        string theme = _controller.PinnedStore.Settings.Theme ?? "adaptive";
-        if (theme.Equals("light", StringComparison.OrdinalIgnoreCase)) return false;
-        if (theme.Equals("dark", StringComparison.OrdinalIgnoreCase)) return true;
-        return !SystemStatusService.ReadSystemUsesLightTheme();
-    }
+    private bool ResolveDarkTheme() => _controller.ResolveEffectiveDarkTheme();
 
     private static Color ResolveAccentColor(bool isDark) =>
         isDark ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 103, 192);

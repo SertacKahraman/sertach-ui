@@ -274,6 +274,18 @@ public partial class DesktopSurfaceWindow
         root.MouseLeftButtonDown += (s, e) => OnIconMouseLeftDown(placed, root, e);
         root.MouseMove += OnIconMouseMove;
         root.MouseLeftButtonUp += OnIconMouseLeftUp;
+        root.LostMouseCapture += (_, _) =>
+        {
+            if (!_iconDragActive || !ReferenceEquals(_iconDragCaptureEl, root)) return;
+            _iconDragActive = false;
+            _iconDragMoved = false;
+            _iconDragCaptureEl = null;
+            _dropTargetFolderId = null;
+            _outboundDragTimer.Stop();
+            ClearDropGhosts();
+            _iconDragMembers.Clear();
+            RebuildIconsLayout();
+        };
         root.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;

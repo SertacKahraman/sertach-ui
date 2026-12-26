@@ -428,37 +428,52 @@ internal sealed class WordClockWidgetView : BaseWidgetView
         if (now.Minute == _lastMinute) return;
         _lastMinute = now.Minute;
 
-        bool isTr = Loc.CurrentCode.StartsWith("tr", StringComparison.OrdinalIgnoreCase);
-        int h12 = now.Hour % 12;
+        bool isEn = Loc.CurrentCode.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+        int nowHour = now.Hour;
+        int h12 = nowHour % 12;
         if (h12 == 0) h12 = 12;
         int mins = now.Minute;
+        int nextH = (h12 % 12) + 1;
 
-        if (isTr)
+        string[] hours = Loc.T("wordClock.hours").Split(',');
+        if (hours.Length < 12)
         {
-            string[] trHours = { "", "BİR", "İKİ", "ÜÇ", "DÖRT", "BEŞ", "ALTI", "YEDİ", "SEKİZ", "DOKUZ", "ON", "ON BİR", "ON İKİ" };
-            string period = now.Hour < 6 ? "GECE" : now.Hour < 12 ? "SABAH" : now.Hour < 18 ? "ÖĞLE" : "AKŞAM";
-            string suffix = "TAM";
-            if (mins is >= 5 and < 15) suffix = "ON GEÇİYOR";
-            else if (mins is >= 15 and < 25) suffix = "ÇEYREK";
-            else if (mins is >= 25 and < 35) suffix = "BUÇUK";
-            else if (mins is >= 35 and < 50) suffix = "VAR";
-            else if (mins >= 50) suffix = "AZ KALDI";
-            _topText.Text = period;
-            _midText.Text = trHours[h12];
+            hours = ["ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE"];
+        }
+
+        string period = nowHour < 6
+            ? Loc.T("wordClock.night")
+            : nowHour < 12
+                ? Loc.T("wordClock.morning")
+                : nowHour < 18
+                    ? Loc.T("wordClock.noon")
+                    : Loc.T("wordClock.evening");
+
+        if (isEn)
+        {
+            string prefix = "IT IS";
+            string target = hours[h12 - 1].Trim();
+            string suffix = Loc.T("wordClock.exact");
+            if (mins is >= 5 and < 15) { prefix = Loc.T("wordClock.pastTen"); suffix = string.Empty; }
+            else if (mins is >= 15 and < 25) { prefix = Loc.T("wordClock.quarterPast"); suffix = string.Empty; }
+            else if (mins is >= 25 and < 35) { prefix = Loc.T("wordClock.halfPast"); suffix = string.Empty; }
+            else if (mins is >= 35 and < 52) { prefix = Loc.T("wordClock.to"); target = hours[nextH - 1].Trim(); suffix = string.Empty; }
+            else if (mins >= 52) { prefix = Loc.T("wordClock.almost"); target = hours[nextH - 1].Trim(); suffix = string.Empty; }
+            _topText.Text = prefix;
+            _midText.Text = target;
             _botText.Text = suffix;
         }
         else
         {
-            string[] enHours = { "", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "ELEVEN", "TWELVE" };
-            int nextH = (h12 % 12) + 1;
-            string prefix = "IT IS";
-            string target = enHours[h12];
-            string suffix = "O'CLOCK";
-            if (mins is >= 10 and < 22) { prefix = "QUARTER PAST"; suffix = ""; }
-            else if (mins is >= 22 and < 38) { prefix = "HALF PAST"; suffix = ""; }
-            else if (mins is >= 38 and < 52) { prefix = "QUARTER TO"; target = enHours[nextH]; suffix = ""; }
-            _topText.Text = prefix;
-            _midText.Text = target;
+            string suffix = Loc.T("wordClock.exact");
+            int displayH = h12;
+            if (mins is >= 5 and < 15) suffix = Loc.T("wordClock.pastTen");
+            else if (mins is >= 15 and < 25) suffix = Loc.T("wordClock.quarterPast");
+            else if (mins is >= 25 and < 35) suffix = Loc.T("wordClock.halfPast");
+            else if (mins is >= 35 and < 52) { suffix = Loc.T("wordClock.to"); displayH = nextH; }
+            else if (mins >= 52) { suffix = Loc.T("wordClock.almost"); displayH = nextH; }
+            _topText.Text = period;
+            _midText.Text = hours[displayH - 1].Trim();
             _botText.Text = suffix;
         }
         _timeText.Text = now.ToString("HH:mm");
@@ -932,8 +947,16 @@ internal sealed class CountdownWidgetView : BaseWidgetView
         };
         numRow.Children.Add(_daysNum);
         numRow.Children.Add(_daysUnit);
-        Grid.SetRow(numRow, 0);
-        _viewPanel.Children.Add(numRow);
+        var numFit = new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = numRow,
+        };
+        Grid.SetRow(numFit, 0);
+        _viewPanel.Children.Add(numFit);
 
         _targetDateText = new TextBlock
         {

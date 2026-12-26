@@ -46,7 +46,36 @@ internal sealed class CustomJsonWidgetView : IWidgetView
 
     private static HttpClient CreateSharedHttpClient()
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = async (ctx, ct) =>
+            {
+                string host = ctx.DnsEndPoint.Host;
+                var addrs = await System.Net.Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+                if (addrs.Length == 0 || addrs.Any(CustomWidgetStore.IsBlockedIpAddress))
+                {
+                    throw new HttpRequestException($"Blocked non-public host '{host}'.");
+                }
+
+                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
+                {
+                    NoDelay = true,
+                };
+                try
+                {
+                    await socket.ConnectAsync(addrs[0], ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            },
+        };
+        var c = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("SertachUI-Widget/1.0");
         return c;
     }
@@ -59,17 +88,23 @@ internal sealed class CustomJsonWidgetView : IWidgetView
     private readonly DispatcherTimer? _apiTimer;
     private readonly CancellationTokenSource _cts = new();
 
+    private readonly bool _isLightBg;
     private SystemStatusDto _sys;
     private MediaSessionDto _media;
     private DateTime _now = DateTime.Now;
+    private int _lastRenderedMinute = -1;
+    private int _lastRenderedDay = -1;
     private JsonDocument? _apiDoc;
     private bool _disposed;
     private bool _needsSecondTick;
+    private bool _needsMinuteTick;
+    private bool _needsWeather;
     private bool _isFetching;
 
     public string WidgetId => _def.Id ?? "custom:widget";
     public FrameworkElement Root => _card;
-    public bool NeedsSecondTick => _needsSecondTick;
+    public bool NeedsSecondTick => _needsSecondTick || _needsMinuteTick;
+    public bool NeedsWeather => _needsWeather;
 
     public CustomJsonWidgetView(CustomWidgetDefinition def, ShellController controller, bool isPreview = false)
     {
@@ -81,6 +116,7 @@ internal sealed class CustomJsonWidgetView : IWidgetView
 
         var meta = CustomWidgetStore.ToWidgetMeta(def);
         var (bg, isGlass, isLightBg) = ResolveBackground(def.Background, controller);
+        _isLightBg = isLightBg;
         Brush border = TryParseBrush(def.Border) ?? (isLightBg ? WidgetVisualHelper.MattePaperBorder : WidgetVisualHelper.MatteObsidianBorder);
 
         _card = new RoundedCard(
@@ -98,32 +134,49 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         _card.Child = rootContent;
 
         RefreshAllBindings();
+        _lastRenderedMinute = _now.Minute;
+        _lastRenderedDay = _now.DayOfYear;
 
-        if (def.Source != null && CustomWidgetStore.IsSafeHttpUrl(def.Source.Url))
+        if (_needsWeather && !isPreview)
+        {
+            _controller.Weather.WeatherChanged += OnWeatherUpdated;
+        }
+
+        if (!isPreview && def.Source != null && CustomWidgetStore.IsSafeHttpUrl(def.Source.Url))
         {
             _ = FetchApiAsync();
-            if (!isPreview)
+            int sec = Math.Clamp(def.Source.IntervalSec <= 0 ? 60 : def.Source.IntervalSec, 15, 3600);
+            _apiTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
             {
-                int sec = Math.Clamp(def.Source.IntervalSec <= 0 ? 60 : def.Source.IntervalSec, 15, 3600);
-                _apiTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
-                {
-                    Interval = TimeSpan.FromSeconds(sec),
-                };
-                _apiTimer.Tick += (_, _) =>
-                {
-                    if (_disposed || _controller.IsFullscreen) return;
-                    _ = FetchApiAsync();
-                };
-                _apiTimer.Start();
-            }
+                Interval = TimeSpan.FromSeconds(sec),
+            };
+            _apiTimer.Tick += (_, _) =>
+            {
+                if (_disposed || _controller.IsFullscreen) return;
+                _ = FetchApiAsync();
+            };
+            _apiTimer.Start();
         }
     }
 
     public void TickClock(DateTime now)
     {
         if (_disposed) return;
+        if (!_needsSecondTick && now.Minute == _lastRenderedMinute && now.DayOfYear == _lastRenderedDay)
+            return;
         _now = now;
+        _lastRenderedMinute = now.Minute;
+        _lastRenderedDay = now.DayOfYear;
         RefreshAllBindings();
+    }
+
+    private void OnWeatherUpdated(WeatherSnapshot _)
+    {
+        if (_disposed) return;
+        _card.Dispatcher.BeginInvoke(() =>
+        {
+            if (!_disposed) RefreshAllBindings();
+        });
     }
 
     public void OnSystemUpdated(SystemStatusDto sys)
@@ -155,8 +208,15 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         if (_disposed) return;
         _disposed = true;
         _apiTimer?.Stop();
+        if (_needsWeather && !_isPreview)
+        {
+            _controller.Weather.WeatherChanged -= OnWeatherUpdated;
+        }
         try { _cts.Cancel(); } catch { }
-        try { _cts.Dispose(); } catch { }
+        if (!_isFetching)
+        {
+            try { _cts.Dispose(); } catch { }
+        }
         _apiDoc?.Dispose();
         _apiDoc = null;
         _bindings.Clear();
@@ -233,15 +293,19 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         return b;
     }
 
-    private static Thickness ParseThickness(double[]? arr, Thickness fallback)
+    private static double ClampFinite(double value, double min, double max, double fallback) =>
+        double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+
+    private static Thickness ParseThickness(double[]? arr, Thickness fallback, double min = 0.0, double max = 48.0)
     {
         if (arr == null || arr.Length == 0) return fallback;
-        return arr.Length switch
-        {
-            1 => new Thickness(arr[0]),
-            2 => new Thickness(arr[0], arr[1], arr[0], arr[1]),
-            _ => new Thickness(arr[0], arr[1], arr[2], arr.Length >= 4 ? arr[3] : arr[1]),
-        };
+        double v0 = ClampFinite(arr[0], min, max, fallback.Left);
+        if (arr.Length == 1) return new Thickness(v0);
+        double v1 = ClampFinite(arr[1], min, max, fallback.Top);
+        if (arr.Length == 2) return new Thickness(v0, v1, v0, v1);
+        double v2 = ClampFinite(arr[2], min, max, fallback.Right);
+        double v3 = arr.Length >= 4 ? ClampFinite(arr[3], min, max, fallback.Bottom) : v1;
+        return new Thickness(v0, v1, v2, v3);
     }
 
     private static FontWeight ParseWeight(string? w) => (w ?? "regular").Trim().ToLowerInvariant() switch
@@ -348,10 +412,10 @@ internal sealed class CustomJsonWidgetView : IWidgetView
             _ => new Border(),
         };
 
-        fe.Margin = ParseThickness(el.Margin, fe.Margin);
-        if (el.Width.HasValue && el.Width.Value > 0 && type != "dot" && type != "ring")
-            fe.Width = el.Width.Value;
-        if (el.Opacity.HasValue) fe.Opacity = Math.Clamp(el.Opacity.Value, 0.0, 1.0);
+        fe.Margin = ParseThickness(el.Margin, fe.Margin, min: -32.0, max: 64.0);
+        if (el.Width.HasValue && double.IsFinite(el.Width.Value) && el.Width.Value > 0 && type != "dot" && type != "ring")
+            fe.Width = Math.Clamp(el.Width.Value, 1.0, 330.0);
+        if (el.Opacity.HasValue) fe.Opacity = ClampFinite(el.Opacity.Value, 0.0, 1.0, 1.0);
         if (el.Align != null && type is not ("progress" or "divider"))
             fe.HorizontalAlignment = ParseHAlign(el.Align);
         if (el.Valign != null)
@@ -360,20 +424,34 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         return fe;
     }
 
+    private void ScanTemplateRequirements(string? template)
+    {
+        if (string.IsNullOrEmpty(template) || !template.Contains("{{", StringComparison.Ordinal)) return;
+        foreach (Match m in TemplateRegex.Matches(template))
+        {
+            string key = m.Groups[1].Value.ToLowerInvariant();
+            if (key == "time.hh:mm:ss") _needsSecondTick = true;
+            else if (key.StartsWith("time.", StringComparison.Ordinal)
+                || key.StartsWith("date.", StringComparison.Ordinal)
+                || key.StartsWith("year.", StringComparison.Ordinal))
+                _needsMinuteTick = true;
+            else if (key.StartsWith("weather.", StringComparison.Ordinal))
+                _needsWeather = true;
+        }
+    }
+
     private TextBlock BuildText(CustomWidgetElement el)
     {
         string template = el.Text ?? string.Empty;
-        if (template.Contains("time.HH:mm:ss", StringComparison.OrdinalIgnoreCase))
-        {
-            _needsSecondTick = true;
-        }
+        ScanTemplateRequirements(template);
 
+        Brush defaultFg = _isLightBg ? WidgetVisualHelper.Solid("#0F172A") : Brushes.White;
         var tb = new TextBlock
         {
             FontFamily = el.Display == true ? DisplayFont : (el.Mono == true ? MonoFont : UiFont),
-            FontSize = Math.Clamp(el.Size ?? 12.5, 8.0, 72.0),
+            FontSize = ClampFinite(el.Size ?? 12.5, 8.0, 72.0, 12.5),
             FontWeight = ParseWeight(el.Weight),
-            Foreground = TryParseBrush(el.Color) ?? Brushes.White,
+            Foreground = TryParseBrush(el.Color) ?? defaultFg,
             TextWrapping = el.Wrap == true ? TextWrapping.Wrap : TextWrapping.NoWrap,
             TextTrimming = el.Wrap == true ? TextTrimming.None : TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
@@ -399,15 +477,15 @@ internal sealed class CustomJsonWidgetView : IWidgetView
             Text = el.Text,
             Size = el.Size ?? 10.0,
             Weight = el.Weight ?? "semibold",
-            Color = el.Color ?? "#FFFFFFFF",
+            Color = el.Color ?? (_isLightBg ? "#0F172A" : "#FFFFFFFF"),
             Mono = el.Mono,
         });
 
         return new Border
         {
-            CornerRadius = new CornerRadius(el.Radius ?? 9.0),
+            CornerRadius = new CornerRadius(ClampFinite(el.Radius ?? 9.0, 0.0, 64.0, 9.0)),
             Padding = ParseThickness(el.Padding, new Thickness(8, 2.5, 8, 2.5)),
-            Background = TryParseBrush(el.Bg) ?? WidgetVisualHelper.SolidAlpha(36, 255, 255, 255),
+            Background = TryParseBrush(el.Bg) ?? (_isLightBg ? WidgetVisualHelper.SolidAlpha(20, 15, 23, 42) : WidgetVisualHelper.SolidAlpha(36, 255, 255, 255)),
             VerticalAlignment = VerticalAlignment.Center,
             Child = tb,
         };
@@ -415,21 +493,21 @@ internal sealed class CustomJsonWidgetView : IWidgetView
 
     private Border BuildButton(CustomWidgetElement el)
     {
-        var idleBg = TryParseBrush(el.Bg) ?? WidgetVisualHelper.SolidAlpha(32, 255, 255, 255);
-        var hoverBg = WidgetVisualHelper.SolidAlpha(52, 255, 255, 255);
+        var idleBg = TryParseBrush(el.Bg) ?? (_isLightBg ? WidgetVisualHelper.SolidAlpha(18, 15, 23, 42) : WidgetVisualHelper.SolidAlpha(32, 255, 255, 255));
+        var hoverBg = _isLightBg ? WidgetVisualHelper.SolidAlpha(34, 15, 23, 42) : WidgetVisualHelper.SolidAlpha(52, 255, 255, 255);
         var tb = BuildText(new CustomWidgetElement
         {
             Text = el.Text,
             Size = el.Size ?? 11.5,
             Weight = el.Weight ?? "medium",
-            Color = el.Color ?? "#F2FFFFFF",
+            Color = el.Color ?? (_isLightBg ? "#0F172A" : "#F2FFFFFF"),
             Mono = el.Mono,
         });
         tb.HorizontalAlignment = HorizontalAlignment.Center;
 
         var btn = new Border
         {
-            CornerRadius = new CornerRadius(el.Radius ?? 9.0),
+            CornerRadius = new CornerRadius(ClampFinite(el.Radius ?? 9.0, 0.0, 64.0, 9.0)),
             Padding = ParseThickness(el.Padding, new Thickness(10, 6, 10, 6)),
             Background = idleBg,
             Cursor = _isPreview ? Cursors.Arrow : Cursors.Hand,
@@ -455,9 +533,11 @@ internal sealed class CustomJsonWidgetView : IWidgetView
 
     private Border BuildProgress(CustomWidgetElement el)
     {
-        double h = Math.Clamp(el.Height ?? 5.0, 2.0, 18.0);
-        double max = el.Max.HasValue && el.Max.Value > 0 ? el.Max.Value : 100.0;
-        double radius = el.Radius ?? (h / 2.0);
+        double h = ClampFinite(el.Height ?? 5.0, 2.0, 18.0, 5.0);
+        double max = el.Max.HasValue && el.Max.Value > 0 && double.IsFinite(el.Max.Value) ? el.Max.Value : 100.0;
+        double radius = ClampFinite(el.Radius ?? (h / 2.0), 0.0, 32.0, h / 2.0);
+        if (el.Value.HasValue && el.Value.Value.ValueKind == JsonValueKind.String)
+            ScanTemplateRequirements(el.Value.Value.GetString());
 
         var fill = new Border
         {
@@ -472,7 +552,7 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         {
             Height = h,
             CornerRadius = new CornerRadius(radius),
-            Background = TryParseBrush(el.Track) ?? WidgetVisualHelper.SolidAlpha(36, 255, 255, 255),
+            Background = TryParseBrush(el.Track) ?? (_isLightBg ? WidgetVisualHelper.SolidAlpha(22, 15, 23, 42) : WidgetVisualHelper.SolidAlpha(36, 255, 255, 255)),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ClipToBounds = true,
             Child = fill,
@@ -496,9 +576,11 @@ internal sealed class CustomJsonWidgetView : IWidgetView
 
     private Grid BuildRing(CustomWidgetElement el)
     {
-        double size = Math.Clamp(el.Size ?? 80.0, 36.0, 160.0);
-        double thickness = Math.Clamp(el.Thickness ?? 6.0, 2.0, 16.0);
-        double max = el.Max.HasValue && el.Max.Value > 0 ? el.Max.Value : 100.0;
+        double size = ClampFinite(el.Size ?? 80.0, 36.0, 160.0, 80.0);
+        double thickness = ClampFinite(el.Thickness ?? 6.0, 2.0, 16.0, 6.0);
+        double max = el.Max.HasValue && el.Max.Value > 0 && double.IsFinite(el.Max.Value) ? el.Max.Value : 100.0;
+        if (el.Value.HasValue && el.Value.Value.ValueKind == JsonValueKind.String)
+            ScanTemplateRequirements(el.Value.Value.GetString());
         double radius = Math.Max(4.0, (size - thickness) / 2.0);
         double cx = size / 2.0;
         double cy = size / 2.0;
@@ -612,8 +694,8 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         var stack = BuildStack(el.Items ?? [], el.Gap ?? 2, depth + 1);
         return new Border
         {
-            CornerRadius = new CornerRadius(el.Radius ?? 14.0),
-            Background = TryParseBrush(el.Bg) ?? WidgetVisualHelper.SolidAlpha(20, 255, 255, 255),
+            CornerRadius = new CornerRadius(ClampFinite(el.Radius ?? 14.0, 0.0, 64.0, 14.0)),
+            Background = TryParseBrush(el.Bg) ?? (_isLightBg ? WidgetVisualHelper.SolidAlpha(16, 15, 23, 42) : WidgetVisualHelper.SolidAlpha(20, 255, 255, 255)),
             BorderBrush = borderBrush ?? Brushes.Transparent,
             BorderThickness = new Thickness(borderBrush != null ? 1.0 : 0.0),
             Padding = ParseThickness(el.Padding, new Thickness(12, 10, 12, 10)),
@@ -785,13 +867,20 @@ internal sealed class CustomJsonWidgetView : IWidgetView
             }
 
             var doc = JsonDocument.Parse(buf.AsMemory(0, total));
-            await _card.Dispatcher.InvokeAsync(() =>
+            try
             {
-                if (_disposed) { doc.Dispose(); return; }
-                _apiDoc?.Dispose();
-                _apiDoc = doc;
-                RefreshAllBindings();
-            });
+                await _card.Dispatcher.InvokeAsync(() =>
+                {
+                    if (_disposed) { doc.Dispose(); return; }
+                    _apiDoc?.Dispose();
+                    _apiDoc = doc;
+                    RefreshAllBindings();
+                });
+            }
+            catch
+            {
+                doc.Dispose();
+            }
         }
         catch
         {
@@ -800,6 +889,10 @@ internal sealed class CustomJsonWidgetView : IWidgetView
         finally
         {
             _isFetching = false;
+            if (_disposed)
+            {
+                try { _cts.Dispose(); } catch { }
+            }
         }
     }
 
